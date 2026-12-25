@@ -1,0 +1,2522 @@
+diff --git a/runtime/app/game_files.cpp b/runtime/app/game_files.cpp
+index a7ddee4..74efdbb 100644
+--- a/runtime/app/game_files.cpp
++++ b/runtime/app/game_files.cpp
+@@ -31,6 +31,10 @@ namespace fs = std::filesystem;
+ fs::path FindAssets() {
+     auto dir = ExeDir();
+     std::error_code ec;
++#ifndef _WIN32
++    // the port's layout: the extracted disc in game beside the executable (the SD card's folder)
++    if (fs::is_directory(dir / "game", ec)) return dir / "game";
++#endif
+     for (int i = 0; i < 6; i++) {
+         if (fs::is_directory(dir / "assets", ec)) return dir / "assets";
+         if (!dir.has_parent_path() || dir.parent_path() == dir) break;
+@@ -120,13 +124,22 @@ bool FindGame(GameFiles& game) {
+     }
+ 
+     if (other_name.empty()) {
++#ifdef _WIN32
+         MessageBoxW(nullptr, kGame.missing, kGame.short_title, MB_ICONERROR);
++#else
++        port::Fatal("Call of Cthulhu", "The game files are missing. Copy the extracted disc (default.xbe with its folders "
++                                       "beside it) to " + (ExeDir() / "game").string());
++#endif
+         return false;
+     }
++#ifdef _WIN32
+     std::wstring text = other_name.filename().wstring() +
+                         L" is a different release of the game than this build was made from, and will most likely "
+                         L"crash.\n\nStart it anyway?";
+     if (MessageBoxW(nullptr, text.c_str(), kGame.short_title, MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES) return false;
++#else
++    LOGE("game: %s is a different release of the game than this build was made from", other_name.string().c_str());
++#endif
+     game = std::move(other);
+     kernel::MountDisc(std::move(other_disc));
+     return true;
+diff --git a/runtime/app/settings.cpp b/runtime/app/settings.cpp
+index 97de023..78631a6 100644
+--- a/runtime/app/settings.cpp
++++ b/runtime/app/settings.cpp
+@@ -41,11 +41,13 @@ std::filesystem::path File() { return ExeDir() / kGame.settings; }
+ 
+ }  // namespace
+ 
++#ifdef _WIN32  // the port has its own in port/src/sdl_main.cpp
+ // Wine and Proton run Vulkan natively and Direct3D through a translation layer
+ Renderer DefaultRenderer() {
+     if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) return Renderer::Vulkan;
+     return gpu::D3D12Supported() ? Renderer::D3D12 : Renderer::D3D11;
+ }
++#endif
+ 
+ Settings& Get() {
+     static Settings s;
+@@ -132,6 +134,7 @@ void LogSettings() {
+         if (!line.empty()) LOGR("  %s", line.c_str());
+ }
+ 
++#ifdef _WIN32
+ Mode Desktop() {
+     HMONITOR mon = MonitorFromWindow(static_cast<HWND>(Window()), MONITOR_DEFAULTTOPRIMARY);
+     MONITORINFOEXW mi{};
+@@ -142,6 +145,7 @@ Mode Desktop() {
+         return {dm.dmPelsWidth, dm.dmPelsHeight};
+     return {uint32_t(GetSystemMetrics(SM_CXSCREEN)), uint32_t(GetSystemMetrics(SM_CYSCREEN))};
+ }
++#endif
+ 
+ Mode Output() {
+     const Settings& s = Get();
+@@ -162,7 +166,12 @@ Mode CachedOutput() {
+     static Key key{};
+     static Mode mode{};
+     const Settings& s = Get();
+-    Key now{s.width, s.height, MonitorFromWindow(static_cast<HWND>(Window()), MONITOR_DEFAULTTOPRIMARY)};
++#ifdef _WIN32
++    HMONITOR monitor = MonitorFromWindow(static_cast<HWND>(Window()), MONITOR_DEFAULTTOPRIMARY);
++#else
++    HMONITOR monitor = nullptr;
++#endif
++    Key now{s.width, s.height, monitor};
+     std::lock_guard<std::mutex> guard(lock);
+     if (!(now == key) || !mode.height) {
+         key = now;
+diff --git a/runtime/core/diag.h b/runtime/core/diag.h
+index aa809ef..200d6b4 100644
+--- a/runtime/core/diag.h
++++ b/runtime/core/diag.h
+@@ -14,7 +14,11 @@ inline bool Perf() {
+ // XBE_CAPTURE_DIR: where F3 saves a frame, empty: F3 does not capture
+ inline const std::filesystem::path& CaptureDir() {
+     static const std::filesystem::path dir = [] {
++#ifdef _WIN32
+         const wchar_t* v = _wgetenv(L"XBE_CAPTURE_DIR");
++#else
++        const char* v = std::getenv("XBE_CAPTURE_DIR");
++#endif
+         return v ? std::filesystem::path(v) : std::filesystem::path();
+     }();
+     return dir;
+diff --git a/runtime/core/log.cpp b/runtime/core/log.cpp
+index 7e6507d..89a0f4a 100644
+--- a/runtime/core/log.cpp
++++ b/runtime/core/log.cpp
+@@ -10,11 +10,17 @@
+ #include <thread>
+ #include <vector>
+ 
++#ifndef _WIN32
++#include <unistd.h>
++
++#include "port.h"
++#endif
++
+ namespace fs = std::filesystem;
+ 
+ namespace logx {
+ 
+-static std::mutex g_mutex;
++static std::recursive_mutex g_mutex;
+ static FILE* g_file = nullptr;
+ static std::string g_path;
+ static auto g_start = std::chrono::steady_clock::now();
+@@ -30,7 +36,7 @@ static int RunNumber(const fs::path& file, const std::string& prefix) {
+ }
+ 
+ void Init(const std::string& dir, const std::string& prefix, bool append) {
+-    std::lock_guard<std::mutex> lock(g_mutex);
++    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+     std::error_code ec;
+     fs::create_directories(dir, ec);
+     if (!kVerbose) {
+@@ -61,7 +67,7 @@ void Write(Level lv, const char* fmt, ...) {
+     double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start).count();
+     static const char* names[] = {"debug", "info", "warn", "error", "info"};
+     auto tid = std::hash<std::thread::id>()(std::this_thread::get_id()) & 0xFFFF;
+-    std::lock_guard<std::mutex> lock(g_mutex);
++    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+     char line[4300];
+     int n = kVerbose ? std::snprintf(line, sizeof(line), "[%9.3f] [%s] [t%04zx] %s\n", t, names[int(lv)], size_t(tid), msg)
+                      : std::snprintf(line, sizeof(line), "[%9.3f] %s%s\n", t, lv == Level::Error ? "error: " : "", msg);
+@@ -70,12 +76,24 @@ void Write(Level lv, const char* fmt, ...) {
+         std::fwrite(line, 1, size_t(n), g_file);
+         if (lv >= Level::Warn) std::fflush(g_file);
+     }
++#ifndef _WIN32
++    if (!port::LogToStderr()) return;
++#endif
+     std::fwrite(line, 1, size_t(n), stderr);
+ }
+ 
+ void Flush() {
+-    std::lock_guard<std::mutex> lock(g_mutex);
+-    if (g_file) std::fflush(g_file);
++    std::lock_guard<std::recursive_mutex> lock(g_mutex);
++    if (!g_file) return;
++    std::fflush(g_file);
++#ifdef __SWITCH__
++    fsync(fileno(g_file));  // onto the card: a crash or a pulled card keeps what was written
++#endif
++}
++
++void TryFlush() {
++    std::unique_lock<std::recursive_mutex> lock(g_mutex, std::try_to_lock);
++    if (lock.owns_lock()) Flush();
+ }
+ 
+ }  // namespace logx
+diff --git a/runtime/core/log.h b/runtime/core/log.h
+index ea8516c..df7d76a 100644
+--- a/runtime/core/log.h
++++ b/runtime/core/log.h
+@@ -13,6 +13,7 @@ enum class Level { Debug, Info, Warn, Error, Report };
+ void Init(const std::string& dir, const std::string& prefix, bool append = false);
+ void Write(Level lv, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
+ void Flush();
++void TryFlush();  // from a crash handler: not when another thread is in the log
+ const std::string& Path();
+ 
+ #ifdef NDEBUG
+diff --git a/runtime/cpu/dispatch.cpp b/runtime/cpu/dispatch.cpp
+index f3b4dfe..5b7d529 100644
+--- a/runtime/cpu/dispatch.cpp
++++ b/runtime/cpu/dispatch.cpp
+@@ -1,3 +1,4 @@
++#ifdef _WIN32
+ #ifndef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
+ #endif
+@@ -5,6 +6,7 @@
+ #define NOMINMAX
+ #endif
+ #include <windows.h>
++#endif
+ 
+ #include <atomic>
+ #include <chrono>
+@@ -20,6 +22,7 @@
+ #include "kernel/kernel.h"
+ #include "xdk/hle.h"
+ 
++#ifdef _WIN32
+ #include <intrin.h>
+ 
+ // the C runtime functions the game code DLL calls, passed on to the DLLs that have them
+@@ -40,6 +43,7 @@
+ #pragma comment(linker, "/EXPORT:exp2=ucrtbase.exp2")
+ #pragma comment(linker, "/EXPORT:ldexp=ucrtbase.ldexp")
+ #pragma comment(linker, "/EXPORT:frexp=ucrtbase.frexp")
++#endif
+ 
+ namespace {
+ 
+@@ -65,6 +69,17 @@ constexpr uint32_t kKernelThunkBase = 0xFE000000;
+ 
+ namespace dispatch {
+ 
++#ifndef _WIN32
++// the code is linked in: its tables are the generated ones
++bool Load(const std::filesystem::path&) {
++    g_mappings = X86FuncMappings;
++    g_continuations = X86Continuations;
++    g_lo = X86CodeBase;
++    g_hi = X86CodeEnd;
++    g_entry = X86EntryPoint;
++    return true;
++}
++#else
+ // the game code DLL and its tables; data comes by name, as the delay loaded imports carry only functions
+ bool Load(const std::filesystem::path& dll) {
+     HMODULE m = LoadLibraryW(dll.c_str());
+@@ -85,6 +100,7 @@ bool Load(const std::filesystem::path& dll) {
+     g_entry = *entry;
+     return true;
+ }
++#endif
+ 
+ uint32_t EntryPoint() { return g_entry; }
+ bool InCode(uint32_t va) { return va >= g_lo && va < g_hi; }
+@@ -235,7 +251,9 @@ void x86_trap(X86Context& ctx, uint32_t va, const char* what) {
+     LOGE("guest trap at %08X: %s", va, what);
+     kernel::LogGuestStack(ctx, 64);
+     logx::Flush();
++#ifdef _WIN32
+     __debugbreak();
++#endif
+     std::abort();
+ }
+ 
+diff --git a/runtime/cpu/x86_ops.h b/runtime/cpu/x86_ops.h
+index 2f19baa..73d9400 100644
+--- a/runtime/cpu/x86_ops.h
++++ b/runtime/cpu/x86_ops.h
+@@ -14,16 +14,38 @@ typedef float __attribute__((aligned(1), may_alias)) x86_f32u;
+ typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
+ 
+ #define X86_MEM8(a) (*(uint8_t*)(base + (uint32_t)(a)))
++#if defined(__GNUC__) && !defined(__clang__)
++// GCC (devkitA64) keeps the aligned(1) of the typedefs above on a value read through them, and an internal compiler
++// error follows when one is passed as an argument (aarch64_function_arg_alignment): there the field of a packed struct
++// gives the same unaligned access as a plain lvalue
++template <typename T>
++struct __attribute__((packed, may_alias)) X86Unaligned {
++    T v;
++};
++#define X86_MEM16(a) (((X86Unaligned<uint16_t>*)(base + (uint32_t)(a)))->v)
++#define X86_MEM32(a) (((X86Unaligned<uint32_t>*)(base + (uint32_t)(a)))->v)
++#define X86_MEM64(a) (((X86Unaligned<uint64_t>*)(base + (uint32_t)(a)))->v)
++#define X86_MEMF32(a) (((X86Unaligned<float>*)(base + (uint32_t)(a)))->v)
++#define X86_MEMF64(a) (((X86Unaligned<double>*)(base + (uint32_t)(a)))->v)
++#else
+ #define X86_MEM16(a) (*(x86_u16u*)(base + (uint32_t)(a)))
+ #define X86_MEM32(a) (*(x86_u32u*)(base + (uint32_t)(a)))
+ #define X86_MEM64(a) (*(x86_u64u*)(base + (uint32_t)(a)))
+ #define X86_MEMF32(a) (*(x86_f32u*)(base + (uint32_t)(a)))
+ #define X86_MEMF64(a) (*(x86_f64u*)(base + (uint32_t)(a)))
++#endif
+ #define X86_PTR(T, a) ((T*)(base + (uint32_t)(a)))
+ 
+ // The recompiled code is built on the player's PC into a DLL beside the executable (app/game_code.cpp). The executable
+ // exports the runtime and its overrides, which the DLL imports; a function with no override links to its body.
+-#ifdef X86_GAME_CODE
++// Elsewhere (Linux, Switch) the code links into the executable: a function's name is a weak alias of its body, which a
++// host function of the same name outranks.
++#ifndef _WIN32
++#define X86_HOST_API
++#define X86_HOST_EXPORT
++#define X86_WEAK_FUNC(name, impl) \
++    extern "C" void name(X86Context& __restrict, uint8_t*) __attribute__((weak, alias(#impl)));
++#elif defined(X86_GAME_CODE)
+ #define X86_HOST_API __declspec(dllimport)
+ #define X86_HOST_EXPORT
+ #define X86_WEAK_FUNC(name, impl) __pragma(comment(linker, "/alternatename:" #name "=" #impl))
+@@ -58,6 +80,75 @@ extern "C" __attribute__((used)) inline int _fltused = 0;
+ #define X86_BARRIER() __asm__ volatile("" ::: "memory")
+ #define X86_PARITY(r) ((uint32_t)(__builtin_parity((uint32_t)(r)&0xFF) ^ 1))
+ 
++// lock prefixed instructions. x86 takes them at any address; AArch64's exclusive loads and stores fault on one that
++// is not aligned to its size, so there such an access goes through a spinlock picked by its address instead. Every
++// locked access to one address takes the same path, so they stay atomic among themselves.
++#if defined(__aarch64__)
++inline int x86_atomic_locks[64];
++template <typename T>
++inline bool x86_atomic_unaligned(const T* p) {
++    return (reinterpret_cast<uintptr_t>(p) & (sizeof(T) - 1)) != 0;
++}
++struct X86AtomicGuard {
++    int* l;
++    explicit X86AtomicGuard(const void* p) : l(&x86_atomic_locks[(reinterpret_cast<uintptr_t>(p) >> 4) & 63]) {
++        while (__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
++    }
++    ~X86AtomicGuard() { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
++};
++#define X86_ATOMIC_SLOW(p, body)               \
++    if (x86_atomic_unaligned(p)) {             \
++        X86AtomicGuard g(p);                   \
++        T v;                                   \
++        std::memcpy(&v, p, sizeof(T));         \
++        body                                   \
++    }
++#else
++#define X86_ATOMIC_SLOW(p, body)
++#endif
++
++template <typename T>
++inline T x86_atomic_load_n(T* p, int) {
++    X86_ATOMIC_SLOW(p, return v;)
++    return __atomic_load_n(p, __ATOMIC_SEQ_CST);
++}
++template <typename T>
++inline bool x86_atomic_compare_exchange_n(T* p, T* expected, T desired, bool, int, int) {
++    X86_ATOMIC_SLOW(p, if (v == *expected) {
++        std::memcpy(p, &desired, sizeof(T));
++        return true;
++    } *expected = v;
++                    return false;)
++    return __atomic_compare_exchange_n(p, expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
++}
++template <typename T>
++inline T x86_atomic_exchange_n(T* p, T value, int) {
++    X86_ATOMIC_SLOW(p, std::memcpy(p, &value, sizeof(T)); return v;)
++    return __atomic_exchange_n(p, value, __ATOMIC_SEQ_CST);
++}
++#define X86_ATOMIC_FETCH(name, op)                                       \
++    template <typename T, typename U>                                    \
++    inline T x86_atomic_fetch_##name(T* p, U value, int) {               \
++        X86_ATOMIC_SLOW(p, T r = T(v op T(value));                       \
++                        std::memcpy(p, &r, sizeof(T)); return v;)        \
++        return __atomic_fetch_##name(p, T(value), __ATOMIC_SEQ_CST);     \
++    }
++X86_ATOMIC_FETCH(add, +)
++X86_ATOMIC_FETCH(or, |)
++X86_ATOMIC_FETCH(and, &)
++X86_ATOMIC_FETCH(xor, ^)
++#undef X86_ATOMIC_FETCH
++
++#if !defined(_WIN32) && defined(X86_LINKED_CODE)
++// the recompiled code names the builtins themselves
++#define __atomic_exchange_n x86_atomic_exchange_n
++#define __atomic_compare_exchange_n x86_atomic_compare_exchange_n
++#define __atomic_fetch_add x86_atomic_fetch_add
++#define __atomic_fetch_or x86_atomic_fetch_or
++#define __atomic_fetch_and x86_atomic_fetch_and
++#define __atomic_fetch_xor x86_atomic_fetch_xor
++#endif
++
+ #define X87_ST(i) ctx.st[(ctx.top + (i)) & 7]
+ 
+ // runtime services, implemented in cpu/dispatch.cpp
+diff --git a/runtime/gpu/backend_common.cpp b/runtime/gpu/backend_common.cpp
+index 224eab1..3fa13df 100644
+--- a/runtime/gpu/backend_common.cpp
++++ b/runtime/gpu/backend_common.cpp
+@@ -862,6 +862,9 @@ void WriteDrawLine(CaptureLog& cap, const State& s, const DrawCall& d, const Pso
+             cap.i++, s.rt.data, d.ds, d.prim, d.count, s.vs_handle, s.ps ? s.ps->handle : 0, k.blend, k.src, k.dst,
+             k.zen, k.zfunc, k.zwrite, k.zbias, k.zslope, k.cull, k.wmask, c.pc[0][0], c.pc[0][1], c.pc[0][2],
+             c.pc[0][3]);
++    if (s.rs[kRsFogEnable])
++        fprintf(cap.file, " fog %.0f %g..%g color %.3f %.3f %.3f", c.fog[3], c.fog[0], c.fog[1], c.fog_color[0],
++                c.fog_color[1], c.fog_color[2]);
+ }
+ 
+ // small draws: their inputs and constants; then ends the draw's line
+@@ -895,6 +898,7 @@ void WriteBmp(const CaptureLog& cap, const char* name, const std::vector<uint8_t
+     fclose(f);
+ }
+ 
++#ifdef _WIN32  // the port has its own in port/src/gpu_port.cpp
+ app::Renderer Renderer(app::Renderer setting) { return g_extension ? app::Renderer::D3D12 : setting; }
+ 
+ std::unique_ptr<Backend> CreateRenderer(app::Renderer setting) {
+@@ -988,6 +992,7 @@ const HdrDisplay& HdrWatch::Update() {
+ }
+ 
+ bool HdrOn() { return g_hdr_on; }
++#endif
+ 
+ bool FrameColour(float rows[12]) {
+     float m[9];
+diff --git a/runtime/gpu/backend_common.h b/runtime/gpu/backend_common.h
+index f523333..342a270 100644
+--- a/runtime/gpu/backend_common.h
++++ b/runtime/gpu/backend_common.h
+@@ -318,9 +318,11 @@ void CaptureShaders(CaptureLog& cap, const State& s, const Assembled& a, const D
+ // BGRA rows w x h as name.bmp
+ void WriteBmp(const CaptureLog& cap, const char* name, const std::vector<uint8_t>& px, uint32_t w, uint32_t h);
+ 
++#ifdef _WIN32
+ // the output showing monitor mon, false when no adapter has it; Windows' SDR brightness there in nits
+ bool FindOutput(IDXGIFactory4* factory, HMONITOR mon, DXGI_OUTPUT_DESC1& desc);
+ float SdrWhiteNits(HMONITOR mon);
++#endif
+ 
+ // HDR10 output: a display with Windows HDR on, its peak and SDR white in nits
+ struct HdrDisplay {
+@@ -334,8 +336,10 @@ public:
+     const HdrDisplay& Update();
+ 
+ private:
++#ifdef _WIN32
+     Microsoft::WRL::ComPtr<IDXGIFactory4> factory_;  // one made before Windows HDR was switched no longer tells
+     HMONITOR mon_ = nullptr;
++#endif
+     HdrDisplay display_;
+ };
+ bool HdrOn();  // any thread: what the last look up found
+diff --git a/runtime/gpu/d3d11.cpp b/runtime/gpu/d3d11.cpp
+index 1c8b616..7a70f6f 100644
+--- a/runtime/gpu/d3d11.cpp
++++ b/runtime/gpu/d3d11.cpp
+@@ -32,6 +32,7 @@
+ #include "core/diag.h"
+ #include "core/log.h"
+ #include "gpu/backend_common.h"
++#include "gpu/shader_cache.h"
+ #include "gpu/texturedumper.h"
+ #include "kernel/kernel.h"
+ #include "kernel/memory.h"
+@@ -694,6 +695,7 @@ ID3DBlob* D3D11Backend::Compile(const std::string& src, const char* entry, const
+     hash = Hash(src.data(), src.size(), entry_seed);
+     auto it = blobs_.find(hash);
+     if (it != blobs_.end()) return it->second.Get();
++    if (ComPtr<ID3DBlob> kept = LoadShader(hash)) return (blobs_[hash] = kept).Get();
+     ComPtr<ID3DBlob> code;
+     ComPtr<ID3DBlob> err;
+     PerfScope perf_compile{g_perf.compile};
+@@ -706,6 +708,7 @@ ID3DBlob* D3D11Backend::Compile(const std::string& src, const char* entry, const
+         blobs_[hash] = nullptr;
+         return nullptr;
+     }
++    StoreShader(hash, code.Get());
+     blobs_[hash] = code;
+     return code.Get();
+ }
+diff --git a/runtime/gpu/d3d12.cpp b/runtime/gpu/d3d12.cpp
+index e8cc52a..ca9f4bf 100644
+--- a/runtime/gpu/d3d12.cpp
++++ b/runtime/gpu/d3d12.cpp
+@@ -35,6 +35,7 @@
+ #include "gpu/backend.h"
+ #include "gpu/backend_common.h"
+ #include "gpu/ext.h"
++#include "gpu/shader_cache.h"
+ #include "gpu/shaders.h"
+ #include "gpu/texture.h"
+ #include "gpu/texturedumper.h"
+@@ -1161,6 +1162,7 @@ ID3DBlob* D3D12Backend::Compile(const std::string& src, const char* entry, const
+     hash = Hash(src.data(), src.size(), entry_seed);
+     auto it = blobs_.find(hash);
+     if (it != blobs_.end()) return it->second.Get();
++    if (ComPtr<ID3DBlob> kept = LoadShader(hash)) return (blobs_[hash] = kept).Get();
+     ComPtr<ID3DBlob> code;
+     ComPtr<ID3DBlob> err;
+     PerfScope perf_compile{g_perf.compile};
+@@ -1173,6 +1175,7 @@ ID3DBlob* D3D12Backend::Compile(const std::string& src, const char* entry, const
+         blobs_[hash] = nullptr;
+         return nullptr;
+     }
++    StoreShader(hash, code.Get());
+     blobs_[hash] = code;
+     return code.Get();
+ }
+diff --git a/runtime/gpu/render_thread.cpp b/runtime/gpu/render_thread.cpp
+index d06532d..1686fa5 100644
+--- a/runtime/gpu/render_thread.cpp
++++ b/runtime/gpu/render_thread.cpp
+@@ -9,7 +9,14 @@
+ #define NOMINMAX
+ #endif
+ #include <windows.h>
++#ifdef __aarch64__
++#include <arm_neon.h>
++#else
+ #include <smmintrin.h>
++#endif
++#ifndef _WIN32
++#include <pthread.h>
++#endif
+ 
+ #include <algorithm>
+ #include <bit>
+@@ -86,11 +93,17 @@ std::vector<Range> StateRanges() {
+ // equal bytes, 16 at a time: most of the state is compared on every draw
+ bool Same(const uint8_t* a, const uint8_t* b, size_t n) {
+     size_t i = 0;
++#ifdef __aarch64__
++    uint8x16_t diff = vdupq_n_u8(0);
++    for (; i + 16 <= n; i += 16) diff = vorrq_u8(diff, veorq_u8(vld1q_u8(a + i), vld1q_u8(b + i)));
++    if (vmaxvq_u8(diff)) return false;
++#else
+     __m128i diff = _mm_setzero_si128();
+     for (; i + 16 <= n; i += 16)
+         diff = _mm_or_si128(diff, _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(a + i)),
+                                                 _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + i))));
+     if (!_mm_testz_si128(diff, diff)) return false;
++#endif
+     return i == n || !std::memcmp(a + i, b + i, n - i);
+ }
+ 
+@@ -104,7 +117,24 @@ public:
+         : inner_(std::move(inner)), live_(live), renderer_(renderer), ranges_(StateRanges()) {
+         ring_ = mem::AllocSystem(kHeaderRing, 64);
+         cur_ = NewBatch();
++#ifdef _WIN32
+         std::thread([this] { Run(); }).detach();
++#else
++        // the shader compiler runs on this thread and nests deeply: the Switch's default stack is too small for it
++        pthread_attr_t attr;
++        pthread_attr_init(&attr);
++        pthread_attr_setstacksize(&attr, 8u << 20);
++        pthread_t t;
++        pthread_create(&t, &attr, [](void* self) -> void* {
++            port::ThreadStarted();
++            port::NameThread("render");
++            port::TakeCore(1);
++            static_cast<Threaded*>(self)->Run();
++            return nullptr;
++        }, this);
++        pthread_detach(t);
++        pthread_attr_destroy(&attr);
++#endif
+     }
+     ~Threaded() override {
+         {
+@@ -190,6 +220,11 @@ public:
+     }
+ 
+     void Present(const Surface& front) override {
++#ifndef _WIN32
++        // on the Switch a core for the thread that shows the frames and one for the renderer: sharing them with the
++        // others held up the sound
++        port::TakeCore(2);
++#endif
+         auto t = Clock::now();
+         Cmd c{Op::Present};
+         c.s1 = front;
+@@ -489,10 +524,12 @@ private:
+     }
+ 
+     void Run() {
++#ifdef _WIN32
+         using SetDescription = HRESULT(WINAPI*)(HANDLE, PCWSTR);
+         if (auto set = reinterpret_cast<SetDescription>(
+                 reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription"))))
+             set(GetCurrentThread(), L"render");
++#endif
+         for (;;) {
+             Batch* b;
+             {
+diff --git a/runtime/gpu/shader_cache.cpp b/runtime/gpu/shader_cache.cpp
+new file mode 100644
+index 0000000..aaab4c7
+--- /dev/null
++++ b/runtime/gpu/shader_cache.cpp
+@@ -0,0 +1,185 @@
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include "gpu/shader_cache.h"
++
++#include <windows.h>
++#include <d3dcompiler.h>
++
++#include <cstring>
++#include <filesystem>
++#include <mutex>
++#include <unordered_map>
++#include <vector>
++
++#include "app/app.h"
++#include "core/log.h"
++#include "gpu/shaders.h"
++
++using Microsoft::WRL::ComPtr;
++
++namespace gpu {
++
++namespace {
++
++// raise when the compilers or their options change: a file of another version starts over
++constexpr uint32_t kVersion = 1;
++constexpr uint64_t kMagic = 0x0030434448535858ull | uint64_t(kVersion) << 56;
++constexpr uint32_t kMaxShader = 16u << 20;
++constexpr int64_t kMaxFile = 512ll << 20;
++
++// the file is the magic, then records: this and size bytes of code
++struct Record {
++    uint64_t hash;
++    uint64_t sum;  // of the code, seeded with hash
++    uint64_t size;
++};
++
++struct Cache {
++    std::mutex lock;
++    bool opened = false;
++#ifdef _WIN32
++    HANDLE file = INVALID_HANDLE_VALUE;  // open for appending; invalid when shaders can't be kept
++#else
++    FILE* file = nullptr;
++#endif
++    std::unordered_map<uint64_t, std::vector<uint8_t>> shaders;
++};
++
++// never destroyed: a render thread may outlive the statics at exit
++Cache& TheCache() {
++    static Cache* cache = new Cache;
++    return *cache;
++}
++
++#ifdef _WIN32
++bool Truncate(HANDLE f, int64_t size) {
++    LARGE_INTEGER at;
++    at.QuadPart = size;
++    return SetFilePointerEx(f, at, nullptr, FILE_BEGIN) && SetEndOfFile(f);
++}
++#endif
++
++// reads the records up to the first damaged one, which a run killed while writing leaves; returns the good length
++size_t Parse(const std::vector<uint8_t>& data, Cache& c) {
++    uint64_t magic = 0;
++    if (data.size() < sizeof(magic)) return 0;
++    std::memcpy(&magic, data.data(), sizeof(magic));
++    if (magic != kMagic) return 0;
++    size_t at = sizeof(magic);
++    while (data.size() - at >= sizeof(Record)) {
++        Record r;
++        std::memcpy(&r, data.data() + at, sizeof(r));
++        if (!r.size || r.size > kMaxShader || r.size > data.size() - at - sizeof(r)) break;
++        const uint8_t* code = data.data() + at + sizeof(r);
++        if (Hash(code, size_t(r.size), r.hash) != r.sum) break;
++        c.shaders[r.hash].assign(code, code + r.size);
++        at += sizeof(r) + size_t(r.size);
++    }
++    return at;
++}
++
++void Open(Cache& c) {
++    c.opened = true;
++    std::error_code ec;
++    std::filesystem::path dir = app::ExeDir() / "shadercache";
++    std::filesystem::create_directories(dir, ec);
++#ifdef _WIN32
++    wchar_t exe[MAX_PATH];
++    GetModuleFileNameW(nullptr, exe, MAX_PATH);
++    std::filesystem::path path = dir / (std::filesystem::path(exe).stem().wstring() + L"_shaders.bin");
++    // one writer: a second copy of the game running meanwhile goes without
++    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
++                           FILE_ATTRIBUTE_NORMAL, nullptr);
++    if (f == INVALID_HANDLE_VALUE) {
++        LOGR("shader cache: not available, error %lu", GetLastError());
++        return;
++    }
++    LARGE_INTEGER size{};
++    std::vector<uint8_t> data;
++    if (GetFileSizeEx(f, &size) && size.QuadPart > 0 && size.QuadPart <= kMaxFile) {
++        data.resize(size_t(size.QuadPart));
++        DWORD got = 0;
++        if (!ReadFile(f, data.data(), DWORD(data.size()), &got, nullptr) || got != data.size()) {
++            LOGE("shader cache: not read, error %lu", GetLastError());
++            CloseHandle(f);
++            return;
++        }
++    }
++    size_t good = Parse(data, c);
++    bool ok = Truncate(f, int64_t(good));
++    if (ok && !good) {
++        DWORD put = 0;
++        ok = WriteFile(f, &kMagic, sizeof(kMagic), &put, nullptr) && put == sizeof(kMagic);
++    }
++    if (ok) c.file = f;
++    else CloseHandle(f);
++#else
++    std::filesystem::path path = dir / (std::string(app::kGame.log) + "_shaders.bin");
++    std::vector<uint8_t> data;
++    if (FILE* f = std::fopen(path.c_str(), "rb")) {
++        std::fseek(f, 0, SEEK_END);
++        long size = std::ftell(f);
++        std::fseek(f, 0, SEEK_SET);
++        if (size > 0 && size <= kMaxFile) data.resize(size_t(size));
++        data.resize(std::fread(data.data(), 1, data.size(), f));
++        std::fclose(f);
++    }
++    size_t good = Parse(data, c);
++    // appended to while whole, else written anew with the records that are good
++    if (good && good == data.size()) {
++        c.file = std::fopen(path.c_str(), "ab");
++    } else if ((c.file = std::fopen(path.c_str(), "wb"))) {
++        if (good) std::fwrite(data.data(), 1, good, c.file);
++        else std::fwrite(&kMagic, 1, sizeof(kMagic), c.file);
++        std::fflush(c.file);
++    }
++#endif
++    LOGR("shader cache: %zu shaders, %.1f MB", c.shaders.size(), good / 1048576.0);
++}
++
++}  // namespace
++
++ComPtr<ID3DBlob> LoadShader(uint64_t hash) {
++    Cache& c = TheCache();
++    std::lock_guard<std::mutex> hold(c.lock);
++    if (!c.opened) Open(c);
++    auto it = c.shaders.find(hash);
++    ComPtr<ID3DBlob> code;
++    if (it == c.shaders.end() || FAILED(D3DCreateBlob(it->second.size(), &code))) return nullptr;
++    std::memcpy(code->GetBufferPointer(), it->second.data(), it->second.size());
++    return code;
++}
++
++void StoreShader(uint64_t hash, ID3DBlob* code) {
++    Cache& c = TheCache();
++    std::lock_guard<std::mutex> hold(c.lock);
++#ifdef _WIN32
++    const HANDLE none = INVALID_HANDLE_VALUE;
++#else
++    FILE* const none = nullptr;
++#endif
++    if (c.file == none || !code || !code->GetBufferSize() || code->GetBufferSize() > kMaxShader) return;
++    Record r{hash, Hash(code->GetBufferPointer(), code->GetBufferSize(), hash), code->GetBufferSize()};
++    // one write, so a killed run leaves at most the last record short
++    std::vector<uint8_t> out(sizeof(r) + size_t(r.size));
++    std::memcpy(out.data(), &r, sizeof(r));
++    std::memcpy(out.data() + sizeof(r), code->GetBufferPointer(), size_t(r.size));
++#ifdef _WIN32
++    DWORD put = 0;
++    if (WriteFile(c.file, out.data(), DWORD(out.size()), &put, nullptr) && put == out.size()) return;
++    LOGE("shader cache: not written, error %lu", GetLastError());
++    CloseHandle(c.file);
++    c.file = INVALID_HANDLE_VALUE;
++#else
++    if (std::fwrite(out.data(), 1, out.size(), c.file) == out.size() && !std::fflush(c.file)) return;
++    LOGE("shader cache: not written");
++    std::fclose(c.file);
++    c.file = nullptr;
++#endif
++}
++
++}  // namespace gpu
+diff --git a/runtime/gpu/shader_cache.h b/runtime/gpu/shader_cache.h
+new file mode 100644
+index 0000000..5fad57b
+--- /dev/null
++++ b/runtime/gpu/shader_cache.h
+@@ -0,0 +1,14 @@
++#pragma once
++// Compiled shaders kept between runs, in shadercache beside the exe, so a scene only stalls the first time it is seen
++#include <d3dcommon.h>
++#include <wrl/client.h>
++
++#include <cstdint>
++
++namespace gpu {
++
++// hash covers the source, the entry point and the profile; null when the shader isn't kept. Any thread
++Microsoft::WRL::ComPtr<ID3DBlob> LoadShader(uint64_t hash);
++void StoreShader(uint64_t hash, ID3DBlob* code);
++
++}  // namespace gpu
+diff --git a/runtime/gpu/shaders.cpp b/runtime/gpu/shaders.cpp
+index c2f72ae..07fd3ff 100644
+--- a/runtime/gpu/shaders.cpp
++++ b/runtime/gpu/shaders.cpp
+@@ -95,6 +95,9 @@ float4 ilu_lit(float4 s) {
+     return float4(1, diffuse, diffuse > 0 ? spec : 0, 1);
+ }
+ float fogfactor(float d) {
++    // an infinite coordinate draws unfogged: Dark Corners of the Earth leaves a room without fog at start 0, end 0,
++    // and its shaders then compute 1 - z * (1 / 0). A compare, as the compiler may drop isinf
++    if (abs(d) > 3.4e38) return 1;
+     if (fogp.w == 3) return (fogp.y - d) / (fogp.y - fogp.x);
+     if (fogp.w == 1) return exp(-d * fogp.z);
+     if (fogp.w == 2) return exp(-(d * fogp.z) * (d * fogp.z));
+@@ -960,7 +963,8 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
+     o.tc1 = oT1;
+     o.tc2 = oT2;
+     o.tc3 = oT3;
+-    o.fogamt = fogfactor(abs(cp.z));
++    // the library's planar fog on the plane 0 0 1 0: view space z with its sign, so a right handed view has none
++    o.fogamt = fogfactor(vp.z);
+     return o;
+ }
+ )";
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index d91fd4d..1426a45 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -26,6 +26,7 @@
+ #include "core/diag.h"
+ #include "core/log.h"
+ #include "gpu/backend_common.h"
++#include "gpu/shader_cache.h"
+ #include "gpu/spirv.h"
+ #include "gpu/texturedumper.h"
+ #include "kernel/kernel.h"
+@@ -50,6 +51,7 @@ constexpr uint32_t kQueries = 8192;  // occlusion queries in flight, several fra
+ constexpr uint32_t kNoQuery = ~0u;
+ constexpr auto kCacheIdle = std::chrono::seconds(10);  // after the last new pipeline the cache goes to disk
+ constexpr VkFormat kSwapFormat = VK_FORMAT_B8G8R8A8_UNORM;
++constexpr VkFormat kSwapFormatRgba = VK_FORMAT_R8G8B8A8_UNORM;  // where the window has no BGRA: the Switch
+ constexpr VkFormat kDepthVk = VK_FORMAT_D32_SFLOAT_S8_UINT;  // kDepthFormat
+ constexpr VkImageLayout kAttachment = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
+ constexpr VkImageLayout kReadOnly = VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
+@@ -763,6 +765,7 @@ private:
+     Image out_[2];  // the frame and the panel, each drawn alone before they go out together
+ 
+     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
++    VkFormat ui_format_ = kSwapFormat;   // what the frame and the overlay are drawn to, kept by the pipeline's setup
+     std::vector<Image> swap_images_;
+     std::vector<VkSemaphore> rendered_;  // per swap chain image, waited by its present
+     uint32_t bb_w_ = 0;
+@@ -946,7 +949,11 @@ bool VulkanBackend::CreateInstance() {
+     VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+     ai.pApplicationName = app::kGame.log;
+     ai.apiVersion = VK_API_VERSION_1_3;
++#ifdef _WIN32
+     std::vector<const char*> extensions = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
++#else
++    std::vector<const char*> extensions = port::VulkanInstanceExtensions();
++#endif
+     uint32_t n = 0;
+     vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
+     std::vector<VkExtensionProperties> available(n);
+@@ -967,10 +974,18 @@ bool VulkanBackend::CreateInstance() {
+ }
+ 
+ bool VulkanBackend::CreateSurface(HWND hwnd) {
++#ifdef _WIN32
+     VkWin32SurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
+     si.hinstance = GetModuleHandleW(nullptr);
+     si.hwnd = hwnd;
+-    if (vkCreateWin32SurfaceKHR(instance_, &si, nullptr, &surface_) != VK_SUCCESS) {
++    bool made = vkCreateWin32SurfaceKHR(instance_, &si, nullptr, &surface_) == VK_SUCCESS;
++#else
++    (void)hwnd;
++    uint64_t surface = 0;
++    bool made = port::CreateVulkanSurface(instance_, &surface);
++    surface_ = VkSurfaceKHR(surface);
++#endif
++    if (!made) {
+         surface_ = VK_NULL_HANDLE;
+         LOGE("vulkan: no surface for the window");
+         return false;
+@@ -1150,9 +1165,13 @@ void VulkanBackend::OpenPipelineCache() {
+     std::error_code ec;
+     std::filesystem::path dir = app::ExeDir() / "shadercache";
+     std::filesystem::create_directories(dir, ec);
++#ifdef _WIN32
+     wchar_t exe[MAX_PATH];
+     GetModuleFileNameW(nullptr, exe, MAX_PATH);
+     cache_file_ = dir / (std::filesystem::path(exe).stem().wstring() + L"_vulkan.bin");
++#else
++    cache_file_ = dir / (std::string(app::kGame.log) + "_vulkan.bin");
++#endif
+     std::vector<uint8_t> data;
+     if (FILE* f = _wfopen(cache_file_.c_str(), L"rb")) {
+         std::fseek(f, 0, SEEK_END);
+@@ -1275,7 +1294,7 @@ bool VulkanBackend::InitUi() {
+     ii.UseDynamicRendering = true;
+     ii.PipelineRenderingCreateInfo = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+     ii.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
+-    ii.PipelineRenderingCreateInfo.pColorAttachmentFormats = &kSwapFormat;
++    ii.PipelineRenderingCreateInfo.pColorAttachmentFormats = &ui_format_;
+     std::lock_guard lock(app::UiLock());
+     if (!ImGui_ImplVulkan_LoadFunctions(UiFunction, this) || !ImGui_ImplVulkan_Init(&ii)) {
+         LOGE("vulkan: the overlay could not be set up");
+@@ -1629,6 +1648,7 @@ ID3DBlob* VulkanBackend::Compile(const std::string& src, const char* entry, cons
+     hash = Hash(src.data(), src.size(), entry_seed);
+     auto it = blobs_.find(hash);
+     if (it != blobs_.end()) return it->second.Get();
++    if (ComPtr<ID3DBlob> kept = LoadShader(hash)) return (blobs_[hash] = kept).Get();
+     PerfScope perf_compile{g_perf.compile};
+     g_perf.shaders++;
+     std::string errors;
+@@ -1637,6 +1657,7 @@ ID3DBlob* VulkanBackend::Compile(const std::string& src, const char* entry, cons
+         LOGE("vulkan: %s compile failed: %s", profile, errors.c_str());
+         LOGE("%s", src.c_str());
+     }
++    StoreShader(hash, code.Get());
+     blobs_[hash] = code;
+     return code.Get();
+ }
+@@ -2759,7 +2780,7 @@ void VulkanBackend::CopyByDraw(Target& src_t, Target& dst_t, const CopyList& l)
+         float w = (r.x1 - r.x0) * dst_scale;
+         float h = (r.y1 - r.y0) * dst_scale;
+         // a Vulkan scissor starts inside the target
+-        RECT scissor{std::max(LONG(x), 0L), std::max(LONG(y), 0L), std::min(LONG(x + w), LONG(dst_t.w)),
++        RECT scissor{std::max<LONG>(LONG(x), 0), std::max<LONG>(LONG(y), 0), std::min(LONG(x + w), LONG(dst_t.w)),
+                      std::min(LONG(y + h), LONG(dst_t.h))};
+         if (scissor.right <= scissor.left || scissor.bottom <= scissor.top) continue;
+         SetViewport(x, y, w, h);
+@@ -2901,11 +2922,13 @@ bool VulkanBackend::CreateSwapChain(uint32_t w, uint32_t h, bool vsync, bool hdr
+     };
+     VkFormat hdr_format = Vk(kHdr10Format);
+     bool hdr10 = hdr && colorspace_ext_ && has(hdr_format, VK_COLOR_SPACE_HDR10_ST2084_EXT);
+-    if (!hdr10 && !has(kSwapFormat, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)) {
+-        LOGE("vulkan: the window can't show BGRA");
++    bool bgra = has(kSwapFormat, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
++    if (!hdr10 && !bgra && !has(kSwapFormatRgba, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)) {
++        LOGE("vulkan: the window can't show BGRA or RGBA");
+         return false;
+     }
+-    VkFormat format = hdr10 ? hdr_format : kSwapFormat;
++    VkFormat format = hdr10 ? hdr_format : bgra ? kSwapFormat : kSwapFormatRgba;
++    ui_format_ = hdr10 || bgra ? kSwapFormat : kSwapFormatRgba;
+     // on screen, queued, drawing and recording: GPU bound, Acquire never waits for a vblank flip
+     uint32_t images = std::max(caps.minImageCount + 1, 4u);
+     if (caps.maxImageCount) images = std::min(images, caps.maxImageCount);
+@@ -3078,7 +3101,8 @@ void VulkanBackend::BlitFrame(Target& t) {
+     SetViewport((w - vw) / 2, (h - vh) / 2, vw, vh);
+     SetScissor({0, 0, LONG(bb_w_), LONG(bb_h_)});
+     float rows[12];
+-    Blit(t.img.view, uv, {.gamma = gamma_, .colour = FrameColour(rows) ? rows : nullptr});
++    DXGI_FORMAT rtv = ui_format_ == kSwapFormatRgba ? DXGI_FORMAT_R8G8B8A8_UNORM : kBgra;
++    Blit(t.img.view, uv, {.gamma = gamma_, .rtv = rtv, .colour = FrameColour(rows) ? rows : nullptr});
+ }
+ 
+ void VulkanBackend::RenderUi() {
+diff --git a/runtime/gpu/vulkan_api.cpp b/runtime/gpu/vulkan_api.cpp
+index 67dd635..3d4d775 100644
+--- a/runtime/gpu/vulkan_api.cpp
++++ b/runtime/gpu/vulkan_api.cpp
+@@ -10,11 +10,15 @@ VK_DEVICE_FUNCTIONS(VK_DEFINE_FUNCTION)
+ #undef VK_DEFINE_FUNCTION
+ 
+ bool LoadVulkan() {
++#ifdef _WIN32
+     // kept to the exit: a renderer swapped in later loads it again
+     static HMODULE dll = LoadLibraryW(L"vulkan-1.dll");
+     if (!dll) return false;
+     auto proc = reinterpret_cast<void*>(GetProcAddress(dll, "vkGetInstanceProcAddr"));
+     vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(proc);
++#else
++    vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(port::VulkanLoader());
++#endif
+     if (!vkGetInstanceProcAddr) return false;
+ #define VK_LOAD_GLOBAL(name) name = reinterpret_cast<PFN_##name>(vkGetInstanceProcAddr(nullptr, #name));
+     VK_GLOBAL_FUNCTIONS(VK_LOAD_GLOBAL)
+diff --git a/runtime/gpu/vulkan_api.h b/runtime/gpu/vulkan_api.h
+index dffed5b..312033b 100644
+--- a/runtime/gpu/vulkan_api.h
++++ b/runtime/gpu/vulkan_api.h
+@@ -20,6 +20,11 @@ namespace gpu {
+     X(vkEnumerateInstanceExtensionProperties) \
+     X(vkEnumerateInstanceVersion)
+ 
++#ifdef _WIN32
++#define VK_SURFACE_FUNCTION(X) X(vkCreateWin32SurfaceKHR)
++#else
++#define VK_SURFACE_FUNCTION(X)
++#endif
+ #define VK_INSTANCE_FUNCTIONS(X)                   \
+     X(vkDestroyInstance)                           \
+     X(vkEnumeratePhysicalDevices)                  \
+@@ -32,7 +37,7 @@ namespace gpu {
+     X(vkEnumerateDeviceExtensionProperties)        \
+     X(vkCreateDevice)                              \
+     X(vkGetDeviceProcAddr)                         \
+-    X(vkCreateWin32SurfaceKHR)                     \
++    VK_SURFACE_FUNCTION(X)                         \
+     X(vkDestroySurfaceKHR)                         \
+     X(vkGetPhysicalDeviceSurfaceSupportKHR)        \
+     X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR)   \
+diff --git a/runtime/kernel/boot.cpp b/runtime/kernel/boot.cpp
+index 593c5cf..abc54f5 100644
+--- a/runtime/kernel/boot.cpp
++++ b/runtime/kernel/boot.cpp
+@@ -6,6 +6,7 @@
+ #include "app/app.h"
+ #include "kernel/kernel.h"
+ 
++#ifdef _WIN32
+ #ifndef NOMINMAX
+ #define NOMINMAX
+ #endif
+@@ -13,6 +14,9 @@
+ #define WIN32_LEAN_AND_MEAN
+ #endif
+ #include <windows.h>
++#else
++#include "port.h"
++#endif
+ #include "xbe/xbe.h"
+ 
+ namespace dispatch {
+@@ -165,6 +169,7 @@ const char* ImageExe(std::string xbe_path) {
+     return nullptr;
+ }
+ 
++#ifdef _WIN32
+ std::wstring HandoverEvent(unsigned long process) {
+     return L"Local\\" + std::wstring(app::kGame.name) + L"Handover-" + std::to_wstring(process);
+ }
+@@ -225,11 +230,23 @@ void Relaunch(const char* exe) {
+     }
+     std::_Exit(0);
+ }
++#else
++// one image: a quick reboot comes back to it
++void Relaunch(const char*) {
++    FlushFiles();
++    port::Relaunch();
++}
++#endif
+ 
+ void Shutdown(int code) {
+     LOGR("Exit (%d)", code);
+     logx::Flush();
++#ifdef _WIN32
+     std::_Exit(code);
++#else
++    FlushFiles();
++    port::Exit(code);
++#endif
+ }
+ 
+ }  // namespace kernel
+diff --git a/runtime/kernel/disc.cpp b/runtime/kernel/disc.cpp
+index 46ff931..1eb8443 100644
+--- a/runtime/kernel/disc.cpp
++++ b/runtime/kernel/disc.cpp
+@@ -4,6 +4,7 @@
+ #include <cctype>
+ #include <cstring>
+ 
++#ifdef _WIN32
+ #ifndef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
+ #endif
+@@ -11,6 +12,12 @@
+ #define NOMINMAX
+ #endif
+ #include <windows.h>
++#else
++#include <fcntl.h>
++#include <unistd.h>
++
++#include <mutex>
++#endif
+ 
+ namespace kernel {
+ 
+@@ -44,6 +51,7 @@ std::string Upper(std::string s) {
+ 
+ }  // namespace
+ 
++#ifdef _WIN32
+ Disc::~Disc() {
+     if (file_ == -1) return;
+     CloseHandle(HANDLE(file_));
+@@ -69,6 +77,40 @@ bool Disc::Open(const std::filesystem::path& path, std::string& error) {
+         error = "cannot open the file";
+         return false;
+     }
++#else
++Disc::~Disc() {
++    if (file_ != -1) close(int(file_));
++}
++
++// pread carries its own position, so threads reading at once do not queue on one descriptor; the Switch's newlib has
++// none, so there a seek and a read go together under a lock
++uint32_t Disc::ReadAt(uint64_t at, void* out, uint32_t len) const {
++#ifdef __SWITCH__
++    static std::mutex lock;
++    std::lock_guard hold(lock);
++    if (lseek(int(file_), off_t(at), SEEK_SET) < 0) return 0;
++#endif
++    uint32_t got = 0;
++    while (got < len) {
++#ifdef __SWITCH__
++        ssize_t n = read(int(file_), static_cast<uint8_t*>(out) + got, len - got);
++#else
++        ssize_t n = pread(int(file_), static_cast<uint8_t*>(out) + got, len - got, off_t(at + got));
++#endif
++        if (n <= 0) break;
++        got += uint32_t(n);
++    }
++    return got;
++}
++
++bool Disc::Open(const std::filesystem::path& path, std::string& error) {
++    path_ = path;
++    file_ = open(path.c_str(), O_RDONLY);
++    if (file_ == -1) {
++        error = "cannot open the file";
++        return false;
++    }
++#endif
+     for (uint64_t base : kPartitions) {
+         uint8_t volume[kSector];
+         if (ReadAt(base + kVolume, volume, kSector) != kSector || std::memcmp(volume, kMagic, kMagicSize) != 0 ||
+diff --git a/runtime/kernel/files.cpp b/runtime/kernel/files.cpp
+index 0e4d42b..9941311 100644
+--- a/runtime/kernel/files.cpp
++++ b/runtime/kernel/files.cpp
+@@ -6,6 +6,14 @@
+ #include <fstream>
+ #include <map>
+ 
++#ifndef _WIN32
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <cerrno>
++#include <cstring>
++#endif
++
+ #include "kernel/disc.h"
+ #include "kernel/kernel.h"
+ #include "kernel/exports.h"
+@@ -66,10 +74,33 @@ fs::path MatchCase(const fs::path& dir, const std::vector<std::string>& parts) {
+     return cur;
+ }
+ 
++#ifndef _WIN32
++// A host file's open stream, shared by the handles of that file. The Switch's SD card refuses to open a file a second
++// time while it is open for writing, and keeps only so many open at all. at and op: where the last transfer left it and
++// which one it was (0 unknown), so reads that follow each other keep the buffer.
++struct Stream {
++    fs::path host;
++    FILE* fp = nullptr;
++    bool write = false;
++    std::mutex mu;
++    uint64_t at = 0;
++    int op = 0;
++    ~Stream();
++};
++std::mutex g_streams_lock;
++std::vector<std::weak_ptr<Stream>> g_streams;
++Stream::~Stream() {
++    if (fp) std::fclose(fp);
++}
++#endif
++
+ struct File : Object {
+     fs::path host;
+     std::string xbox;
+     FILE* fp = nullptr;
++#ifndef _WIN32
++    std::shared_ptr<Stream> stream;  // fp's owner
++#endif
+     const Disc::Entry* entry = nullptr;  // on the disc image instead of a host path
+     bool dir = false;
+     uint64_t pos = 0;
+@@ -82,7 +113,11 @@ struct File : Object {
+     std::mutex io;  // threads sharing a handle: seek and transfer stay together
+     File() : Object(ObjType::File) {}
+     ~File() override {
++#ifdef _WIN32
+         if (fp) std::fclose(fp);
++#else
++        stream.reset();
++#endif
+         if (delete_on_close) {
+             std::error_code ec;
+             fs::remove(host, ec);
+@@ -101,6 +136,111 @@ uint64_t ToFileTime(fs::file_time_type t) {
+     return uint64_t(sys.time_since_epoch().count() / 100 + 116444736000000000ll);
+ }
+ 
++#ifdef _WIN32
++uint64_t HostSize(const fs::path& p) {
++    std::error_code ec;
++    return fs::file_size(p, ec);
++}
++uint64_t HostTime(const fs::path& p) {
++    std::error_code ec;
++    return ToFileTime(fs::last_write_time(p, ec));
++}
++bool Reopen(File& f, const char* mode) {
++    f.fp = std::fopen(f.host.string().c_str(), mode);
++    return f.fp != nullptr;
++}
++std::mutex& IoLock(File& f) { return f.io; }
++void SetSize(File& f, uint64_t size) {
++    std::error_code ec;
++    fs::resize_file(f.host, size, ec);
++}
++#else
++std::shared_ptr<Stream> OpenStream(const fs::path& p, bool write) {
++    std::lock_guard lock(g_streams_lock);
++    std::erase_if(g_streams, [](auto& w) { return w.expired(); });
++    for (auto& w : g_streams)
++        if (auto s = w.lock(); s && s->host == p && (s->write || !write)) return s;
++    return nullptr;
++}
++uint64_t StreamSize(Stream& s) {
++    std::lock_guard lock(s.mu);
++    std::fflush(s.fp);
++    s.op = 0;
++    struct stat st{};
++    if (!fstat(fileno(s.fp), &st)) return uint64_t(st.st_size);
++    off_t end = lseek(fileno(s.fp), 0, SEEK_END);
++    return end > 0 ? uint64_t(end) : 0;
++}
++// through the open stream where there is one: std::filesystem's size and time fail on the Switch's SD card
++uint64_t HostSize(const fs::path& p) {
++    if (auto s = OpenStream(p, false)) return StreamSize(*s);
++    struct stat st{};
++    if (!stat(p.c_str(), &st)) return uint64_t(st.st_size);
++    LOG_FIRST(8, "files: size of %s: %s", p.c_str(), std::strerror(errno));
++    return 0;
++}
++uint64_t HostTime(const fs::path& p) {
++    struct stat st{};
++    int64_t s = stat(p.c_str(), &st) ? 0 : int64_t(st.st_mtime);
++    return uint64_t(s) * 10000000ull + 116444736000000000ull;
++}
++bool Reopen(File& f, const char* mode) {
++    bool write = mode[0] == 'w' || std::strchr(mode, '+');
++    auto s = OpenStream(f.host, write);
++    if (s && mode[0] == 'w') {  // a file made anew while a handle holds it: cut to nothing in place
++        std::lock_guard lock(s->mu);
++        std::fflush(s->fp);
++        s->op = 0;
++        if (ftruncate(fileno(s->fp), 0)) LOGW("files: %s: %s", f.host.c_str(), std::strerror(errno));
++    }
++    if (!s) {
++        s = std::make_shared<Stream>();
++        s->host = f.host;
++        s->write = write;
++        s->fp = std::fopen(f.host.c_str(), mode);
++        if (!s->fp) {
++            LOGW("files: %s (%s): %s", f.host.c_str(), mode, std::strerror(errno));
++            return false;
++        }
++        std::lock_guard lock(g_streams_lock);
++        g_streams.push_back(s);
++    }
++    f.fp = s->fp;
++    f.stream = std::move(s);
++    return true;
++}
++std::mutex& IoLock(File& f) { return f.stream ? f.stream->mu : f.io; }
++// through the open file: the SD card has ftruncate alone
++void SetSize(File& f, uint64_t size) {
++    f.stream->op = 0;
++    if (ftruncate(fileno(f.fp), off_t(size))) LOGW("files: size of %s: %s", f.host.c_str(), std::strerror(errno));
++}
++#endif
++
++// Horizon must never get guest memory as a request's buffer: it is code memory there. Transfers go through a buffer of
++// the thread's own on the Switch, elsewhere straight into guest memory.
++template <typename Fn>
++size_t GuestTransfer(void* guest, size_t len, bool to_guest, Fn io) {
++#ifdef __SWITCH__
++    constexpr size_t kBounce = 256 << 10;
++    thread_local std::unique_ptr<uint8_t[]> bounce(new uint8_t[kBounce]);
++    auto* g = static_cast<uint8_t*>(guest);
++    size_t done = 0;
++    while (done < len) {
++        size_t part = std::min(kBounce, len - done);
++        if (!to_guest) std::memcpy(bounce.get(), g + done, part);
++        size_t n = io(bounce.get(), part, done);
++        if (to_guest) std::memcpy(g + done, bounce.get(), n);
++        done += n;
++        if (n < part) break;
++    }
++    return done;
++#else
++    (void)to_guest;
++    return io(guest, len, size_t(0));
++#endif
++}
++
+ void FillNetworkInfo(uint32_t out, uint64_t t, uint64_t size, bool dir) {
+     for (int i = 0; i < 4; i++) W64(out + i * 8, t);
+     W64(out + 0x20, (size + 0xFFF) & ~0xFFFull);
+@@ -111,7 +251,7 @@ void FillNetworkInfo(uint32_t out, uint64_t t, uint64_t size, bool dir) {
+ void FillNetworkInfo(uint32_t out, const fs::path& p) {
+     std::error_code ec;
+     bool dir = fs::is_directory(p, ec);
+-    FillNetworkInfo(out, ToFileTime(fs::last_write_time(p, ec)), dir ? 0 : fs::file_size(p, ec), dir);
++    FillNetworkInfo(out, HostTime(p), dir ? 0 : HostSize(p), dir);
+ }
+ 
+ void FillNetworkInfo(uint32_t out, const Disc::Entry& e) {
+@@ -139,8 +279,16 @@ bool WildMatch(const std::string& pat, const std::string& s) {
+ }
+ 
+ // past 2 GB a long offset wraps on Windows
+-void Seek(FILE* fp, uint64_t pos) {
+-    _fseeki64(fp, int64_t(pos), SEEK_SET);
++void Seek(File& f, uint64_t pos, bool write) {
++#ifdef _WIN32
++    (void)write;
++    _fseeki64(f.fp, int64_t(pos), SEEK_SET);
++#else
++    Stream& s = *f.stream;
++    int op = write ? 2 : 1;
++    if (s.op != op || s.at != pos) std::fseek(f.fp, long(pos), SEEK_SET);
++    s.op = op;
++#endif
+ }
+ 
+ void IoStatus(uint32_t iosb, uint32_t status, uint32_t info) {
+@@ -411,17 +559,18 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
+         IoStatus(iosb, kObjectPathNotFound, 0);
+         return kObjectPathNotFound;
+     }
+-    FILE* fp = std::fopen(host.c_str(), mode);
+-    if (!fp && std::string(mode) == "r+b") fp = std::fopen(host.c_str(), "rb");  // read only media
+-    if (!fp) {
++    auto f = std::make_shared<File>();
++    f->host = host;
++    f->xbox = Normalize(name);
++#ifndef _WIN32
++    // a file open for writing cannot be opened again on the Switch: only for titles that ask to write
++    if (std::string(mode) == "r+b" && !(access & kWriteAccess)) mode = "rb";
++#endif
++    if (!Reopen(*f, mode) && !(std::string(mode) == "r+b" && Reopen(*f, "rb"))) {  // read only media
+         LOGW("NtCreateFile: cannot open %s", host.c_str());
+         IoStatus(iosb, kAccessDenied, 0);
+         return kAccessDenied;
+     }
+-    auto f = std::make_shared<File>();
+-    f->host = host;
+-    f->xbox = Normalize(name);
+-    f->fp = fp;
+     f->delete_on_close = options & 0x1000;  // FILE_DELETE_ON_CLOSE
+     f->writable = access & kWriteAccess;
+     W32(handle_out, NewHandle(f));
+@@ -450,9 +599,12 @@ KERNEL_EXPORT(202, NtOpenFile, 6) {
+     f->dir = fs::is_directory(host, ec);
+     f->writable = access & kWriteAccess;
+     if (!f->dir) {
+-        f->fp = std::fopen(host.c_str(), "r+b");
+-        if (!f->fp) f->fp = std::fopen(host.c_str(), "rb");
+-        if (!f->fp) return kAccessDenied;
++#ifdef _WIN32
++        bool write = true;
++#else
++        bool write = f->writable;
++#endif
++        if (!(write && Reopen(*f, "r+b")) && !Reopen(*f, "rb")) return kAccessDenied;
+     }
+     (void)options;
+     W32(handle_out, NewHandle(f));
+@@ -481,20 +633,28 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
+     if (!f || (!f->fp && !f->entry)) return kInvalidHandle;
+     if (write && f->entry) return kAccessDenied;
+     ResetEvent(*f);
+-    std::lock_guard<std::mutex> lock(f->io);
++    std::lock_guard<std::mutex> lock(IoLock(*f));
+     uint64_t pos = Offset(*f, off);
+-    if (f->fp) Seek(f->fp, pos);
++    if (f->fp) Seek(*f, pos, write);
+     uint32_t n = 0;
+     while (n < len) {
+         uint32_t at = pages ? R32(pages + n / 0x1000 * 8) + n % 0x1000 : buf + n;
+         uint32_t chunk = pages ? std::min(len - n, 0x1000 - n % 0x1000) : len;
+-        size_t done = f->entry ? MountedDisc()->Read(*f->entry, pos + n, HostPtr(at), chunk)
+-                      : write  ? std::fwrite(HostPtr(at), 1, chunk, f->fp)
+-                               : std::fread(HostPtr(at), 1, chunk, f->fp);
++        size_t done = GuestTransfer(HostPtr(at), chunk, !write, [&](void* p, size_t part, size_t from) -> size_t {
++            return f->entry ? MountedDisc()->Read(*f->entry, pos + n + from, p, uint32_t(part))
++                   : write  ? std::fwrite(p, 1, part, f->fp)
++                            : std::fread(p, 1, part, f->fp);
++        });
+         n += uint32_t(done);
+         if (done < chunk) break;
+     }
+     f->pos = pos + n;
++#ifndef _WIN32
++    if (f->stream) {
++        f->stream->at = f->pos;
++        if (n < len) f->stream->op = 0;  // at the end or failed: seek again next time
++    }
++#endif
+     if (write && n < len) return Finish(*f, 0xC000007F, n, event, apc, apc_ctx, iosb);  // disk full
+     if (!write && len && !n) return Finish(*f, kEndOfFile, 0, event, apc, apc_ctx, iosb);
+     return Finish(*f, kSuccess, n, event, apc, apc_ctx, iosb);
+@@ -511,15 +671,14 @@ KERNEL_EXPORT(211, NtQueryInformationFile, 5) {
+     auto f = FileFromHandle(h);
+     if (!f) return kInvalidHandle;
+     std::error_code ec;
+-    uint64_t size = f->dir ? 0 : f->entry ? f->entry->size : fs::file_size(f->host, ec);
+-    if (f->fp) {
+-        std::fflush(f->fp);
+-        size = fs::file_size(f->host, ec);
+-    }
++#ifdef _WIN32
++    if (f->fp) std::fflush(f->fp);
++#endif
++    uint64_t size = f->dir ? 0 : f->entry ? f->entry->size : HostSize(f->host);
+     std::memset(HostPtr(out), 0, len);
+     switch (cls) {
+         case 4: {  // FileBasicInformation
+-            uint64_t t = f->entry ? MountedDisc()->Time() : ToFileTime(fs::last_write_time(f->host, ec));
++            uint64_t t = f->entry ? MountedDisc()->Time() : HostTime(f->host);
+             for (int i = 0; i < 4; i++) W64(out + i * 8, t);
+             W32(out + 0x20, f->dir ? 0x10 : 0x80);
+             IoStatus(iosb, kSuccess, 0x28);
+@@ -566,10 +725,15 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
+             // as on the console a read only handle is refused (SetEndOfFile after reading a save)
+             if (!f->writable) return kAccessDenied;
+             if (f->fp) {
+-                std::lock_guard<std::mutex> lock(f->io);
++                std::lock_guard<std::mutex> lock(IoLock(*f));
+                 std::fflush(f->fp);
+-                uint64_t size = fs::file_size(f->host, ec);
+-                if (cls == 20 || R64(in) < size) fs::resize_file(f->host, R64(in), ec);
++#ifdef _WIN32
++                uint64_t size = HostSize(f->host);
++#else
++                struct stat st{};
++                uint64_t size = fstat(fileno(f->fp), &st) ? 0 : uint64_t(st.st_size);
++#endif
++                if (cls == 20 || R64(in) < size) SetSize(*f, R64(in));
+             }
+             break;
+         case 13:  // disposition
+@@ -583,6 +747,9 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
+             if (f->fp) std::fflush(f->fp);
+             fs::rename(f->host, host, ec);
+             if (ec) return kAccessDenied;
++#ifndef _WIN32
++            if (f->stream) f->stream->host = host;
++#endif
+             f->host = host;
+             break;
+         }
+@@ -786,4 +953,12 @@ KERNEL_EXPORT(215, NtQuerySymbolicLinkObject, 3) {
+     return kSuccess;
+ }
+ 
++void FlushFiles() {
++#ifndef _WIN32
++    std::lock_guard lock(g_streams_lock);
++    for (auto& w : g_streams)
++        if (auto s = w.lock()) std::fflush(s->fp);
++#endif
++}
++
+ }  // namespace kernel
+diff --git a/runtime/kernel/kernel.h b/runtime/kernel/kernel.h
+index 163ea09..4396caf 100644
+--- a/runtime/kernel/kernel.h
++++ b/runtime/kernel/kernel.h
+@@ -194,6 +194,7 @@ bool Boot(std::vector<uint8_t> xbe, const std::string& xbe_name, const std::stri
+ [[noreturn]] void Shutdown(int code);
+ // the executable recompiled from an Xbox image path (D:\\default.xbe), null when there is none
+ const char* ImageExe(std::string xbe_path);
++void FlushFiles();  // every open host file's writes, before the port leaves the process
+ [[noreturn]] void Relaunch(const char* exe);
+ extern std::string g_launch_file;
+ // The display a title keeps up through a quick reboot (D3DDevice_PersistDisplay): its front buffer goes to a file
+diff --git a/runtime/kernel/memory.cpp b/runtime/kernel/memory.cpp
+index 12fa1a7..719a369 100644
+--- a/runtime/kernel/memory.cpp
++++ b/runtime/kernel/memory.cpp
+@@ -8,16 +8,47 @@
+ 
+ #include "core/log.h"
+ 
++#ifdef _WIN32
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
++#elif defined(__SWITCH__)
++#include "port.h"
++#else
++#include <sys/mman.h>
++#include <unistd.h>
++#endif
+ 
+ namespace mem {
+ 
+ static uint8_t* g_base = nullptr;
+ static std::recursive_mutex g_lock;
++// page commit map, one byte per 4 KB page
++static std::vector<uint8_t> g_committed(0x100000, 0);
+ 
+ uint8_t* Base() { return g_base; }
+ 
++// host memory behind whole pages of the guest space, zeroed when fresh
++static bool HostCommit(uint32_t va, size_t size) {
++#ifdef _WIN32
++    return VirtualAlloc(g_base + va, size, MEM_COMMIT, PAGE_READWRITE) != nullptr;
++#elif defined(__SWITCH__)
++    return port::CommitGuest(va, uint32_t(size));
++#else
++    return mprotect(g_base + va, size, PROT_READ | PROT_WRITE) == 0;
++#endif
++}
++
++static void HostDecommit(uint32_t va, size_t size) {
++#ifdef _WIN32
++    VirtualFree(g_base + va, size, MEM_DECOMMIT);
++#elif defined(__SWITCH__)
++    port::DecommitGuest(va, uint32_t(size));
++#else
++    madvise(g_base + va, size, MADV_DONTNEED);
++    mprotect(g_base + va, size, PROT_NONE);
++#endif
++}
++
+ // physical memory shows at 0x80000000 and again at 0xF0000000 (write combined view)
+ static bool InPhysical(uint32_t va) {
+     return (va >= kContiguousBase && va < kContiguousBase + kPhysicalSize) ||
+@@ -26,6 +57,7 @@ static bool InPhysical(uint32_t va) {
+ 
+ bool Init() {
+     const uint64_t size = 1ull << 32;
++#ifdef _WIN32
+     HANDLE ram = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, kPhysicalSize, nullptr);
+     // a fixed base keeps crash dumps comparable between runs
+     for (uint64_t hint : {0x100000000ull, 0x200000000ull, 0x300000000ull, 0ull}) {
+@@ -49,23 +81,53 @@ bool Init() {
+         UnmapViewOfFile(b + kContiguousBase);
+         UnmapViewOfFile(b + kWriteCombineBase);
+     }
++#elif defined(__SWITCH__)
++    (void)size;
++    g_base = port::ReserveGuest();
++    if (g_base && !port::MapPhysical(kContiguousBase, kWriteCombineBase, kPhysicalSize)) g_base = nullptr;
++#else
++    void* p = mmap(reinterpret_cast<void*>(0x100000000ull), size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++    g_base = p == MAP_FAILED ? nullptr : static_cast<uint8_t*>(p);
++    int fd = g_base ? memfd_create("ram", 0) : -1;
++    if (fd < 0 || ftruncate(fd, kPhysicalSize) ||
++        mmap(g_base + kContiguousBase, kPhysicalSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) == MAP_FAILED ||
++        mmap(g_base + kWriteCombineBase, kPhysicalSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) == MAP_FAILED)
++        g_base = nullptr;
++#endif
+     if (!g_base) {
+         LOGE("memory: could not reserve the 4 GB guest space");
+         return false;
+     }
+     LOGI("memory: guest space at %p", static_cast<void*>(g_base));
++
++    // Dummy-map Xbox MMIO ranges (NV2A, APU, OHCI USB, NIC, flash, etc.) as RW pages.
++    // The XBE contains XPP/USB driver code that probes these physical ranges; without real
++    // MMIO emulation we at least avoid AVs (reads return 0, writes are ignored).
++    // Physical windows at 0x80000000 and 0xF0000000 are already mapped separately.
++    auto commit_mmio = [&](uint32_t va, uint32_t size) {
++        if (!HostCommit(va, size)) {
++            LOGE("memory: mmio commit %08X+%X failed", va, size);
++            return;
++        }
++        uint32_t first = va & ~(kPage - 1);
++        uint64_t end = (uint64_t(va) + size + kPage - 1) & ~uint64_t(kPage - 1);
++        for (uint64_t p = first; p < end; p += kPage) g_committed[size_t(p >> 12)] = 1;
++    };
++    commit_mmio(0xFD000000, 0x01000000); // NV2A
++    commit_mmio(0xFE000000, 0x01000000); // APU / USB OHCI (0xFED00000) / NIC / etc.
++    commit_mmio(0xFF000000, 0x00FF0000); // Flash ROM / BIOS area (avoid 4GB edge)
++    LOGI("memory: mapped dummy MMIO ranges");
++
+     return true;
+ }
+ 
+-// page commit map, one byte per 4 KB page
+-static std::vector<uint8_t> g_committed(0x100000, 0);
+ 
+ bool Commit(uint32_t va, uint32_t size) {
+     if (!size || InPhysical(va)) return true;
+     uint32_t first = va & ~(kPage - 1);
+     uint64_t end = (uint64_t(va) + size + kPage - 1) & ~uint64_t(kPage - 1);
+     std::lock_guard<std::recursive_mutex> lock(g_lock);
+-    if (!VirtualAlloc(g_base + first, size_t(end - first), MEM_COMMIT, PAGE_READWRITE)) {
++    if (!HostCommit(first, size_t(end - first))) {
+         LOGE("memory: commit %08X+%X failed", first, uint32_t(end - first));
+         return false;
+     }
+@@ -78,7 +140,7 @@ void Decommit(uint32_t va, uint32_t size) {
+     uint32_t first = va & ~(kPage - 1);
+     uint64_t end = (uint64_t(va) + size + kPage - 1) & ~uint64_t(kPage - 1);
+     std::lock_guard<std::recursive_mutex> lock(g_lock);
+-    VirtualFree(g_base + first, size_t(end - first), MEM_DECOMMIT);
++    HostDecommit(first, size_t(end - first));
+     for (uint64_t p = first; p < end; p += kPage) g_committed[size_t(p >> 12)] = 0;
+ }
+ 
+diff --git a/runtime/kernel/objects.cpp b/runtime/kernel/objects.cpp
+index 4974985..dfe95c8 100644
+--- a/runtime/kernel/objects.cpp
++++ b/runtime/kernel/objects.cpp
+@@ -256,15 +256,21 @@ static uint32_t WaitFor(const std::vector<ObjectRef>& objs, bool wait_all, int64
+                 return kUserApc;
+             }
+         }
++        // bounded so alertable waits notice new APCs; the others need it only as a safety net, and waking a core that
++        // often for each waiting thread costs the Switch more than it does a PC
++#ifdef _WIN32
++        constexpr int64_t bound = 50000000;
++#else
++        const int64_t bound = alertable ? 50000000 : 1000000000;
++#endif
+         if (!infinite) {
+             int64_t now = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+             if (now >= deadline) return kTimeout;
+             if (!queued.on) queued.Add();
+-            // bounded so alertable waits notice new APCs
+-            queued.w.cv.wait_for(lock, nanoseconds(std::min<int64_t>(deadline - now, 50000000)));
++            queued.w.cv.wait_for(lock, nanoseconds(std::min<int64_t>(deadline - now, bound)));
+         } else {
+             if (!queued.on) queued.Add();
+-            queued.w.cv.wait_for(lock, milliseconds(50));
++            queued.w.cv.wait_for(lock, nanoseconds(bound));
+         }
+     }
+ }
+diff --git a/runtime/kernel/threads.cpp b/runtime/kernel/threads.cpp
+index 137c57f..c922341 100644
+--- a/runtime/kernel/threads.cpp
++++ b/runtime/kernel/threads.cpp
+@@ -6,8 +6,14 @@
+ 
+ #include "kernel/kernel.h"
+ 
++#ifdef _WIN32
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
++#else
++#include <pthread.h>
++
++#include "port.h"
++#endif
+ 
+ namespace kernel {
+ 
+@@ -78,6 +84,7 @@ void MarkExited(Thread& t, uint32_t code) {
+ }
+ 
+ void NameHostThread(const char* name) {
++#ifdef _WIN32
+     wchar_t w[64];
+     size_t i = 0;
+     for (; name[i] && i < 63; i++) w[i] = wchar_t(name[i]);
+@@ -85,11 +92,15 @@ void NameHostThread(const char* name) {
+     using Fn = HRESULT(WINAPI*)(HANDLE, PCWSTR);
+     static Fn set = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription")));
+     if (set) set(GetCurrentThread(), w);
++#else
++    port::NameThread(name);
++#endif
+ }
+ 
+ // recompiled code nests host frames as deep as the guest's calls, give it room
+ void Spawn(std::function<void()> fn) {
+     auto* f = new std::function<void()>(std::move(fn));
++#ifdef _WIN32
+     auto entry = [](void* p) -> DWORD {
+         std::unique_ptr<std::function<void()>> g(static_cast<std::function<void()>*>(p));
+         (*g)();
+@@ -97,6 +108,26 @@ void Spawn(std::function<void()> fn) {
+     };
+     HANDLE h = ::CreateThread(nullptr, 64u << 20, entry, f, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+     if (h) ::CloseHandle(h);
++#else
++    pthread_attr_t attr;
++    pthread_attr_init(&attr);
++    pthread_attr_setstacksize(&attr, port::ThreadStackSize());
++    pthread_t th;
++    int err = pthread_create(&th, &attr, [](void* p) -> void* {
++        port::ThreadStarted();
++        std::unique_ptr<std::function<void()>> g(static_cast<std::function<void()>*>(p));
++        (*g)();
++        port::ThreadEnded();
++        return nullptr;
++    }, f);
++    if (err) {
++        LOGE("thread: no host thread (error %d), the guest thread never starts", err);
++        delete f;
++    } else {
++        pthread_detach(th);
++    }
++    pthread_attr_destroy(&attr);
++#endif
+ }
+ 
+ }  // namespace
+@@ -185,7 +216,11 @@ void ExitThread(uint32_t code) {
+         Unregister(t);
+     }
+     t_current.reset();
++#ifdef _WIN32
+     ::ExitThread(code);
++#else
++    pthread_exit(nullptr);
++#endif
+ }
+ 
+ void Resume(Thread& t) {
+diff --git a/runtime/xdk/d3d8.cpp b/runtime/xdk/d3d8.cpp
+index 122730b..2d3400f 100644
+--- a/runtime/xdk/d3d8.cpp
++++ b/runtime/xdk/d3d8.cpp
+@@ -133,6 +133,18 @@ bool InCode(uint32_t va);  // cpu/dispatch.cpp
+ #define SYM_D3DDevice_IsBusy FFFFFE13
+ #define HAS_D3DDevice_IsBusy 0
+ #endif
++#ifndef SYM_D3DVertexBuffer_Lock2
++#define SYM_D3DVertexBuffer_Lock2 FFFFFE14
++#define HAS_D3DVertexBuffer_Lock2 0
++#endif
++#ifndef SYM_D3DDevice_UpdateOverlay
++#define SYM_D3DDevice_UpdateOverlay FFFFFE15
++#define HAS_D3DDevice_UpdateOverlay 0
++#endif
++#ifndef SYM_D3DDevice_SetVertexShaderInput
++#define SYM_D3DDevice_SetVertexShaderInput FFFFFE16
++#define HAS_D3DDevice_SetVertexShaderInput 0
++#endif
+ 
+ namespace d3d {
+ 
+@@ -305,9 +317,17 @@ void SyncDeferred() {
+         uint32_t g = GuestRs(i);
+         if (g != kNoState) g_state.rs[i] = R32(kRenderState + g * 4);
+     }
++    // titles inline these two complex states, which leaves only the library's table (SetComplex writes it as well)
++    for (uint32_t i : {uint32_t(gpu::kRsPsTextureModes), uint32_t(gpu::kRsBackFillMode)}) {
++        uint32_t g = GuestRs(i);
++        if (g != kNoState) g_state.rs[i] = R32(kRenderState + g * 4);
++    }
+     for (uint32_t s = 0; s < 4; s++) {
+         uint32_t stage = kTextureState + s * kStageStates * 4;
+         for (uint32_t i = 0; i < gpu::kTssBumpEnvMat00; i++) g_state.tss[s][i] = R32(stage + GuestTss(i) * 4);
++        // inlined with the library's store to its table when the image has no function for it
++        if (!HAS(D3DDevice_SetTextureState_BorderColor))
++            g_state.tss[s][gpu::kTssBorderColor] = R32(stage + gpu::kTssBorderColor * 4);
+     }
+ }
+ 
+@@ -380,6 +400,7 @@ void SetFrameBuffers(const char* caller, uint32_t pp) {
+         g_backend = gpu::CreateThreadedBackend(gpu::CreateRenderer(renderer), renderer);
+         if (!g_backend->Init(w, h)) {
+             LOGE("d3d: renderer init failed");
++#ifdef _WIN32
+             wchar_t text[160];
+             swprintf(text, std::size(text),
+                      L"%hs could not be started. Make sure your graphics card supports it and its driver is up to "
+@@ -387,6 +408,9 @@ void SetFrameBuffers(const char* caller, uint32_t pp) {
+                      app::RendererName(renderer));
+             // no owner window: this runs on the title's thread and the window may already be fullscreen over the box
+             MessageBoxW(nullptr, text, app::kGame.short_title, MB_ICONERROR | MB_TOPMOST);
++#else
++            port::Fatal("Call of Cthulhu", "Vulkan could not be started, see the log in the logs folder.");
++#endif
+             kernel::Shutdown(1);
+         }
+     }
+@@ -453,8 +477,10 @@ using namespace d3d;
+ 
+ HLE_STDCALL(Direct3D_CreateDevice, 6) {
+     XDK_REQUIRE("d3d", XDK_DATA(D3D_Device), XDK_DATA(D3D_pDevice), XDK_DATA(D3D_DirtyFlags),
+-                XDK_DATA(D3D_DeferredTextureState), XDK_DATA(D3D_RenderState), XDK_DATA(D3D_Streams),
+-                XDK_DATA(D3D_SimpleRenderStateEncode));
++                XDK_DATA(D3D_DeferredTextureState), XDK_DATA(D3D_Streams));
++    // RenderState/SimpleRenderStateEncode/IndexData are not present in all 5849 images; only require when known.
++    if (HAS(D3D_RenderState)) XDK_REQUIRE("d3d", XDK_DATA(D3D_RenderState));
++    if (HAS(D3D_SimpleRenderStateEncode)) XDK_REQUIRE("d3d", XDK_DATA(D3D_SimpleRenderStateEncode));
+     XDK_REQUIRE("d3d", XDK_KEY(CDevice_Push), XDK_KEY(CDevice_PushThreshold), XDK_KEY(CDevice_BaseVertex),
+                 XDK_KEY(CDevice_IndexBuffer), XDK_KEY(CDevice_ZScale), XDK_KEY(CDevice_SuperSampleX),
+                 XDK_KEY(CDevice_SuperSampleY), XDK_KEY(CDevice_Transforms), XDK_KEY(CDevice_Textures),
+@@ -547,6 +573,16 @@ HLE_STDCALL(D3D_BlockOnNonSurfaceResource, 1) {
+     gpu::MarkDirty(a[0]);
+     return 0;
+ }
++// (buffer, flags): the buffer's memory, once the draws reading it are taken unless the title says it need not wait
++HLE_STDCALL(D3DVertexBuffer_Lock2, 2) {
++    constexpr uint32_t kNoWait = 0xA0;  // D3DLOCK_READONLY | D3DLOCK_NOOVERWRITE
++    if (!(a[1] & kNoWait) && g_backend) {
++        std::lock_guard<std::recursive_mutex> lock(g_lock);
++        g_backend->WaitResource(a[0]);
++    }
++    gpu::MarkDirty(a[0]);
++    return R32(a[0] + 4) | 0x80000000u;
++}
+ HLE_STDCALL(D3DResource_IsBusy, 1) {
+     std::lock_guard<std::recursive_mutex> lock(g_lock);
+     uint32_t res = a[0];
+@@ -649,7 +685,22 @@ HLE_STDCALL(D3DDevice_SetBackBufferScale, 2) {
+     g_bb_y = ArgF(a, 1);
+     return 0;
+ }
+-HLE_STDCALL(D3DDevice_EnableOverlay, 1) { return 0; }
++namespace {
++// The video overlay: a YUY2 surface the display scales over the front buffer. Its picture is converted into frames of
++// the back buffer's size, which are presented in the back buffer's place while the overlay is on.
++bool g_overlay_on = false;
++uint32_t g_overlay_frame = 0;             // surface with the newest picture, 0 before the first
++std::array<uint32_t, 4> g_overlay_ring{};  // the render thread may still read the last ones
++uint32_t g_overlay_next = 0;
++bool g_overlay_swapped = false;  // the title swapped since the last picture: its next swap shows this one
++}  // namespace
++HLE_STDCALL(D3DDevice_EnableOverlay, 1) {
++    std::lock_guard<std::recursive_mutex> lock(g_lock);
++    g_overlay_on = a[0] != 0;
++    g_overlay_frame = 0;
++    g_overlay_swapped = false;
++    return 0;
++}
+ // the front buffer, read back at the guest size, is kept for the next instance after a quick reboot, which may
+ // fade from it at its first frames
+ HLE_STDCALL(D3DDevice_PersistDisplay, 0) {
+@@ -775,7 +826,9 @@ static uint32_t SwapFrame() {
+         }
+     }
+     Walk(Dev(kDevPush));  // reports asked for at the end of the frame
+-    if (g_backend) g_backend->Present(SurfaceOf(g_buffers[1]));
++    bool overlay = g_overlay_on && g_overlay_frame;
++    g_overlay_swapped = true;
++    if (g_backend) g_backend->Present(SurfaceOf(overlay ? g_overlay_frame : g_buffers[1]));
+     app::Pace();
+     // like the XDK, the surfaces stay put and their memory rotates: titles keep back buffer pointers and copy its data
+     uint32_t last = g_buffers[g_buffer_count - 1], data = R32(last + 4), lk = R32(last + 8);
+@@ -792,6 +845,67 @@ static uint32_t SwapFrame() {
+ }
+ 
+ HLE_STDCALL(D3DDevice_Swap, 1) { return SwapFrame(); }
++
++namespace {
++uint32_t YuvToRgb(int y, int u, int v) {
++    int c = 298 * (y - 16) + 128, d = u - 128, e = v - 128;
++    auto clamp = [](int x) { return uint32_t(std::clamp(x >> 8, 0, 255)); };
++    return 0xFF000000u | clamp(c + 409 * e) << 16 | clamp(c - 100 * d - 208 * e) << 8 | clamp(c + 516 * d);
++}
++
++// the part src of a YUY2 surface over the part dst of a black frame, {left, top, right, bottom} each
++void DrawOverlay(uint32_t surface, const int32_t* src, const int32_t* dst, uint32_t frame) {
++    uint32_t size = R32(frame + 16), in = R32(surface + 16);
++    int w = int(size & 0xFFF) + 1, h = int(size >> 12 & 0xFFF) + 1, pitch = int((size >> 24 & 0xFF) + 1) * 64;
++    int in_w = int(in & 0xFFF) + 1, in_h = int(in >> 12 & 0xFFF) + 1, in_pitch = int((in >> 24 & 0xFF) + 1) * 64;
++    auto* out = static_cast<uint8_t*>(HostPtr(mem::VirtualFromPhysical(R32(frame + 4))));
++    auto* yuy2 = static_cast<const uint8_t*>(HostPtr(mem::VirtualFromPhysical(R32(surface + 4))));
++    std::memset(out, 0, size_t(pitch) * h);
++    int sw = src[2] - src[0], sh = src[3] - src[1], dw = dst[2] - dst[0], dh = dst[3] - dst[1];
++    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
++    for (int y = std::max(dst[1], 0); y < std::min(dst[3], h); y++) {
++        int sy = std::clamp(src[1] + int(int64_t(y - dst[1]) * sh / dh), 0, in_h - 1);
++        const uint8_t* line = yuy2 + size_t(sy) * in_pitch;
++        auto* row = reinterpret_cast<uint32_t*>(out + size_t(y) * pitch);
++        for (int x = std::max(dst[0], 0); x < std::min(dst[2], w); x++) {
++            int sx = std::clamp(src[0] + int(int64_t(x - dst[0]) * sw / dw), 0, in_w - 1);
++            const uint8_t* pair = line + (sx & ~1) * 2;  // Y0 U Y1 V
++            row[x] = YuvToRgb(pair[(sx & 1) * 2], pair[1], pair[3]);
++        }
++    }
++}
++}  // namespace
++
++// (surface, source rect, destination rect, enable colour key, colour key). The key is not applied: the title keys
++// nothing over its movies.
++HLE_STDCALL(D3DDevice_UpdateOverlay, 5) {
++    constexpr uint32_t kDevOverlayBlank = 0x2410;  // GetOverlayUpdateStatus 0x242335 compares the blank count with it
++    std::unique_lock<std::recursive_mutex> lock(g_lock);
++    if (XDK_CDevice_VBlankCount != xdk::kUnknown) SetDev(kDevOverlayBlank, Dev(XDK_CDevice_VBlankCount));
++    if (!a[0] || !g_backend) return 0;
++    uint32_t size = R32(g_buffers[1] + 16), w = (size & 0xFFF) + 1, h = (size >> 12 & 0xFFF) + 1, in = R32(a[0] + 16);
++    LOG_FIRST(1, "d3d: overlay from a %ux%u surface, format %08X", (in & 0xFFF) + 1, (in >> 12 & 0xFFF) + 1, R32(a[0] + 12));
++    uint32_t& frame = g_overlay_ring[g_overlay_next++ % g_overlay_ring.size()];
++    if (!frame) frame = NewSurface(w, h, gpu::LinearColorFormat(6), 4);  // D3DFMT_A8R8G8B8
++    int32_t src[4] = {0, 0, int32_t(in & 0xFFF) + 1, int32_t(in >> 12 & 0xFFF) + 1};
++    int32_t dst[4] = {0, 0, int32_t(w), int32_t(h)};
++    if (a[1]) std::memcpy(src, HostPtr(a[1]), sizeof(src));
++    if (a[2]) std::memcpy(dst, HostPtr(a[2]), sizeof(dst));
++    g_backend->WaitResource(frame);
++    DrawOverlay(a[0], src, dst, frame);
++    gpu::MarkDirty(frame);
++    g_overlay_on = true;
++    g_overlay_frame = frame;
++    // a movie player that never swaps still has to show its pictures
++    bool show = !g_overlay_swapped;
++    g_overlay_swapped = false;
++    if (show) {
++        app::SplashFirstFrame();
++        g_backend->Present(SurfaceOf(frame));
++        g_presents++;
++    }
++    return 0;
++}
+ // XDK 3911: (source, dest, window, dirty), all ignored as on the console
+ HLE_STDCALL(D3DDevice_Present, 4) {
+     SwapFrame();
+@@ -1414,10 +1528,85 @@ HLE_STDCALL(D3DDevice_SetPixelShaderConstant, 3) {
+ 
+ // drawing
+ 
++// SetVertexShaderInput(handle, count, {buffer, stride, offset}[]): until it is called with no handle, draws read that
++// shader's inputs from these streams in place of the bound ones
++namespace {
++uint32_t g_input_handle = 0, g_input_count = 0;
++std::array<gpu::State::Stream, 16> g_input_streams{};
++std::array<uint32_t, 16> g_input_buffers{};  // the title's buffers, which the device holds
++std::array<std::array<uint32_t, 16>, 4> g_input_headers{};  // buffers at an offset
++
++class InputOverride {
++public:
++    InputOverride() {
++        auto it = g_input_handle ? g_vs.find(g_input_handle) : g_vs.end();
++        if (it == g_vs.end()) return;
++        on_ = true;
++        vs_ = g_state.vs;
++        streams_ = g_state.streams;
++        for (uint32_t i = 0; i < g_input_count; i++) g_state.streams[i] = g_input_streams[i];
++        if (vs_ && vs_ != it->second) g_state.vs = Merged(vs_, it->second);
++    }
++    ~InputOverride() {
++        if (!on_) return;
++        g_state.vs = vs_;
++        g_state.streams = streams_;
++    }
++    InputOverride(const InputOverride&) = delete;
++
++private:
++    using Shader = std::shared_ptr<gpu::VertexShader>;
++    // the program of one with the inputs of the other; both are kept, as the render thread keys by pointer
++    static Shader Merged(const Shader& program, const Shader& inputs) {
++        static std::map<std::pair<Shader, Shader>, Shader> made;
++        Shader& m = made[{program, inputs}];
++        if (!m) {
++            m = std::make_shared<gpu::VertexShader>();
++            m->program = program->program;
++            m->program_type = program->program_type;
++            m->inputs = inputs->inputs;
++            m->stream_stride = inputs->stream_stride;
++        }
++        return m;
++    }
++    bool on_ = false;
++    Shader vs_;
++    std::array<gpu::State::Stream, 16> streams_{};
++};
++}  // namespace
++
++HLE_STDCALL(D3DDevice_SetVertexShaderInput, 3) {
++    constexpr uint32_t kInputBytes = 12;
++    static uint32_t turn = 0;
++    std::lock_guard<std::recursive_mutex> lock(g_lock);
++    uint32_t handle = a[0], count = handle ? std::min<uint32_t>(a[1], 16) : 0;
++    std::array<uint32_t, 16> old = g_input_buffers;
++    g_input_buffers = {};
++    auto& headers = g_input_headers[turn++ % g_input_headers.size()];
++    for (uint32_t i = 0; i < count; i++) {
++        uint32_t in = a[2] + i * kInputBytes, vb = R32(in), stride = R32(in + 4), offset = R32(in + 8);
++        AddRef(ctx, vb);
++        g_input_buffers[i] = vb;
++        if (vb && offset) {
++            uint32_t& h = headers[i];
++            if (!h) h = mem::AllocSystem(20);
++            std::memcpy(HostPtr(h), HostPtr(vb), 12);
++            W32(h + 4, R32(vb + 4) + offset);
++            vb = h;
++        }
++        g_input_streams[i] = {vb, stride};
++    }
++    for (uint32_t vb : old) Release(ctx, vb);
++    g_input_handle = handle;
++    g_input_count = count;
++    return 0;
++}
++
+ HLE_STDCALL(D3DDevice_DrawVertices, 3) {
+     std::lock_guard<std::recursive_mutex> lock(g_lock);
+     Walk(Dev(kDevPush));  // a visibility test begun since the last draw counts this one
+     SyncDeferred();
++    InputOverride inputs;
+     if (g_backend) g_backend->Draw(g_state, a[0], a[1], a[2], nullptr);
+     return 0;
+ }
+@@ -1426,6 +1615,7 @@ HLE_STDCALL(D3DDevice_DrawIndexedVertices, 3) {
+     std::lock_guard<std::recursive_mutex> lock(g_lock);
+     Walk(Dev(kDevPush));
+     SyncDeferred();
++    InputOverride inputs;
+     const uint8_t* indices = a[2] ? static_cast<const uint8_t*>(HostPtr(a[2])) : nullptr;
+     if (g_backend) g_backend->Draw(g_state, a[0], 0, a[1], indices);
+     return 0;
+diff --git a/runtime/xdk/dsound.cpp b/runtime/xdk/dsound.cpp
+index 33ac3ba..d9c4f1d 100644
+--- a/runtime/xdk/dsound.cpp
++++ b/runtime/xdk/dsound.cpp
+@@ -4,10 +4,13 @@
+ #include <bit>
+ #include <chrono>
+ #include <cmath>
++#include <cstdio>
++#include <cstdlib>
+ #include <condition_variable>
+ #include <deque>
+ #include <map>
+ #include <optional>
++#include <string>
+ #include <vector>
+ 
+ #include "audio/audio.h"
+@@ -211,6 +214,8 @@ enum MixBin : uint32_t {
+ };
+ constexpr uint32_t kI3dl2 = kFirstSend;  // the I3DL2 reverb's send
+ constexpr uint32_t kBins = dsp::kBins;
++constexpr uint32_t kMixIn = 31;  // the bin a voice feeds its mix in buffer through, see SetOutput
++static_assert(kMixIn < kBins);
+ constexpr uint32_t kInvalidCall = 0x88780032u;  // DSERR_INVALIDCALL
+ constexpr uint32_t kMaxChannels = 8;
+ // rows of a voice's mix: its channels, then a mono 3D voice's two ears
+@@ -269,6 +274,13 @@ struct Voice {
+     int64_t block[2] = {-1, -1};
+     uint8_t last = 0;  // decoded[last] holds block[last]
+     int16_t decoded[2][65 * 8];
++    uint32_t output = 0;       // the mix in buffer the voice plays into
++    bool mixin = false;        // DSBCAPS_MIXIN: a buffer that plays what other voices feed it
++    std::vector<float> input;  // mix in: this block's samples, empty when nothing fed it
++    // XBE_SOUND_LOG: what the voice played since it last started
++    uint64_t heard = 0;
++    float peak = 0;
++    double began = 0;
+ };
+ 
+ struct Done {
+@@ -367,6 +379,22 @@ float Sample(Voice& v, uint32_t data, uint32_t f, int c) {
+     return s / 32768.0f;
+ }
+ 
++// XBE_SOUND_LOG=1 logs each sound once it ends: its format, its length, its loudest sample after its levels
++const bool g_sound_log = std::getenv("XBE_SOUND_LOG") != nullptr;
++double LogSeconds() {
++    using namespace std::chrono;
++    static const steady_clock::time_point start = steady_clock::now();
++    return duration<double>(steady_clock::now() - start).count();
++}
++void LogHeard(Voice& v, const char* why) {
++    if (g_sound_log && v.heard) {
++        LOGR("sound: %s %08X %s tag %X ch %u rate %u from %.2f played %.2f s peak %.4f volume %.3f", v.stream ? "stream" : "buffer",
++             v.obj, why, v.tag, v.channels, v.freq ? v.freq : v.rate, v.began, double(v.heard) / audio::kRate, v.peak, v.volume);
++    }
++    v.heard = 0;
++    v.peak = 0;
++}
++
+ void Complete(Voice& v, Packet& pk, uint32_t status) {
+     if (pk.completed_ptr) W32(pk.completed_ptr, status == 0 ? pk.size : pk.used);
+     if (pk.status_ptr) W32(pk.status_ptr, status);
+@@ -385,11 +413,14 @@ void RouteWithoutImage(const Voice& v, Gains& g) {
+     for (uint32_t s = 0; s < v.nbins; s++) speakers |= v.bin[s] < kFirstSend && v.bin[s] != kSub;
+     if (!v.nbins) speakers = true;
+     for (auto& row : g.bin) {
++        float fed = row[kMixIn];
++        row[kMixIn] = 0;
+         if (!speakers) {
+             float loudest = *std::max_element(row, row + kBins);
+             std::fill(row, row + kBins, 0.0f);
+-            row[kFrontLeft] = loudest;
+-            row[kFrontRight] = loudest;
++            // a voice in a mix in buffer is heard through it
++            row[kFrontLeft] = row[kFrontRight] = v.output ? 0 : loudest;
++            row[kMixIn] = fed;
+             continue;
+         }
+         row[kFrontLeft] += row[kCrosstalkFrontLeft];
+@@ -397,6 +428,7 @@ void RouteWithoutImage(const Voice& v, Gains& g) {
+         row[kBackLeft] += row[kCrosstalkBackLeft];
+         row[kBackRight] += row[kCrosstalkBackRight];
+         std::fill(row + kCrosstalkFrontLeft, row + kBins, 0.0f);
++        row[kMixIn] = fed;
+     }
+ }
+ 
+@@ -672,6 +704,7 @@ std::optional<Cursor> StreamFrame(Voice& v) {
+         f = uint32_t(v.pos);
+     }
+     if (v.packets.empty()) {
++        LogHeard(v, v.ending ? "ended" : "starved");
+         v.pos = 0;
+         if (v.ending) Deactivate(v);
+         return std::nullopt;
+@@ -694,6 +727,7 @@ std::optional<Cursor> BufferFrame(Voice& v) {
+     uint32_t end = FramesOf(v, v.looping ? v.loop_start + v.loop_len : v.play_len);
+     if (f >= end) {
+         if (!v.looping || end <= start) {
++            LogHeard(v, "ended");
+             v.playing = false;
+             v.pos = 0;
+             return std::nullopt;
+@@ -712,8 +746,31 @@ std::optional<Cursor> BufferFrame(Voice& v) {
+     return at;
+ }
+ 
++constexpr uint64_t kLevelsLogged = audio::kRate / 2;  // a sound's levels are logged half a second into it
++
++void LogLevels(const Voice& v, const Place& at, const Gains& gains) {
++    std::string bins;
++    for (uint32_t b = 0; b < kBins; b++) {
++        float level = 0;
++        for (const auto& row : gains.bin) level = std::max(level, row[b]);
++        char text[32];
++        std::snprintf(text, sizeof text, " %u:%.3f", b, level);
++        if (level > 0) bins += text;
++    }
++    LOGR("sound: %08X levels%s; %s att %.3f front %.3f back %.3f centre %.3f room %.3f az %.0f, volume %.3f headroom %.3f",
++         v.obj, bins.c_str(), v.use_data ? "3D data" : at.on ? "3D" : "2D", at.att, at.front, at.back, at.centre,
++         at.room, at.azimuth, v.volume, v.headroom);
++}
++
++Voice* Find(uint32_t obj);
++
+ // adds the voice to the bins, frames of kBins interleaved, its levels ramped across the block
+ void MixVoice(Voice& v, float* bins, uint32_t frames) {
++    float* feed = nullptr;  // the mix in buffer's samples
++    if (Voice* into = v.output ? Find(v.output) : nullptr) {
++        if (into->input.empty()) into->input.assign(frames, 0.0f);
++        feed = into->input.data();
++    }
+     Place at = Locate(v);
+     Gains target = Levels(v, at);
+     float itd = Itd(at.azimuth);
+@@ -733,14 +790,18 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
+     double rate = double(v.freq ? v.freq : v.rate) / audio::kRate;
+     v.block[v.last ^ 1] = -1;  // the title may have rewritten that block's memory since the last mix
+     for (uint32_t i = 0; i < frames; i++) {
+-        std::optional<Cursor> cursor = v.stream ? StreamFrame(v) : BufferFrame(v);
+-        if (!cursor) break;
+-        float t = float(v.pos - cursor->f);
+         float row[kRows] = {};
+-        for (uint32_t c = 0; c < channels; c++) {
+-            if (!(read >> c & 1)) continue;
+-            float x = Sample(v, cursor->data, cursor->f, int(c));
+-            row[c] = x + (Sample(v, cursor->next_data, cursor->next_f, int(c)) - x) * t;
++        if (v.mixin) {
++            row[0] = v.input[i];
++        } else {
++            std::optional<Cursor> cursor = v.stream ? StreamFrame(v) : BufferFrame(v);
++            if (!cursor) break;
++            float t = float(v.pos - cursor->f);
++            for (uint32_t c = 0; c < channels; c++) {
++                if (!(read >> c & 1)) continue;
++                float x = Sample(v, cursor->data, cursor->f, int(c));
++                row[c] = x + (Sample(v, cursor->next_data, cursor->next_f, int(c)) - x) * t;
++            }
+         }
+         if (ears) {
+             v.itd += itd_step;
+@@ -751,10 +812,18 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
+         float* frame = bins + size_t(i) * kBins;
+         for (Lane& lane : lanes) {
+             lane.gain += lane.step;
+-            frame[lane.bin] += row[lane.row] * lane.gain;
++            float x = row[lane.row] * lane.gain;
++            if (lane.bin != kMixIn) frame[lane.bin] += x;
++            else if (feed) feed[i] += x;
++            if (g_sound_log) v.peak = std::max(v.peak, std::fabs(x));
++        }
++        if (g_sound_log && !v.heard++) {
++            v.began = LogSeconds();
++            LOGR("sound: %s %08X starts", v.stream ? "stream" : "buffer", v.obj);
+         }
+         v.pos += rate;
+     }
++    if (g_sound_log && v.heard >= kLevelsLogged && v.heard < kLevelsLogged + frames) LogLevels(v, at, target);
+     v.gain = target;
+     v.itd = itd;
+ }
+@@ -764,15 +833,28 @@ void Render(float* out, uint32_t frames) {
+     bins.assign(size_t(frames) * kBins, 0.0f);
+     std::lock_guard<std::recursive_mutex> lock(g_lock);
+     for (auto& [obj, v] : g_voices) {
+-        if (v.paused || v.sync || v.stopped || (!v.stream && !v.playing)) continue;
++        if (v.mixin || v.paused || v.sync || v.stopped || (!v.stream && !v.playing)) continue;
+         MixVoice(v, bins.data(), frames);
+     }
++    // the mix in buffers after the voices that feed them, one that feeds another before it
++    for (bool last : {false, true}) {
++        for (auto& [obj, v] : g_voices) {
++            if (!v.mixin || (v.output == 0) != last) continue;
++            if (v.input.empty() || v.paused) v.has_gain = false;  // the next sound starts its levels fresh
++            else MixVoice(v, bins.data(), frames);
++            v.input.clear();
++        }
++    }
+     if (dsp::Loaded()) dsp::Run(bins.data(), frames);
+     // the speaker bins in their order, the output folds them for the device
+     static_assert(kFrontLeft == 0 && kBackRight + 1 == audio::kChannels);
+     for (uint32_t i = 0; i < frames; i++) {
+         std::copy_n(&bins[size_t(i) * kBins], audio::kChannels, out + size_t(i) * audio::kChannels);
+     }
++    // XBE_SOUND_WAV=<file> keeps what is played: raw 32 bit float frames of kChannels at kRate
++    static const char* const path = std::getenv("XBE_SOUND_WAV");
++    static std::FILE* const file = path ? std::fopen(path, "wb") : nullptr;
++    if (file) std::fwrite(out, sizeof(float) * audio::kChannels, frames, file);
+ }
+ 
+ int64_t NowMs() {
+@@ -817,15 +899,42 @@ void ReadFormat(Voice& v, uint32_t wfx) {
+ }
+ 
+ // DSMIXBINS: the voice's bins and their volumes
++// A voice in a mix in buffer has that buffer's bin among its own, a slot for each channel; the last ones give way
++void AddMixInBin(Voice& v) {
++    if (!v.output) return;
++    uint32_t want = std::min<uint32_t>(v.channels, 8);
++    uint32_t have = uint32_t(std::count(v.bin, v.bin + v.nbins, uint8_t(kMixIn)));
++    if (have >= want) return;
++    v.nbins = uint8_t(std::min<uint32_t>(v.nbins, 8 - (want - have)));
++    for (; have < want; have++) v.bin[v.nbins++] = kMixIn;
++}
++
++// SetOutputBuffer: the voice leaves its own bins and plays into the mix in buffer, each channel at 1 / channels.
++// Without one it keeps the rest of its bins.
++void SetOutput(Voice& v, uint32_t output) {
++    if (v.output == output) return;
++    if (v.output) {
++        uint8_t* end = std::remove(v.bin, v.bin + v.nbins, uint8_t(kMixIn));
++        v.nbins = uint8_t(end - v.bin);
++    }
++    Voice* into = output ? Find(output) : nullptr;
++    v.output = into && into->mixin ? output : 0;
++    if (!v.output) return;
++    v.nbins = 0;
++    AddMixInBin(v);
++    v.bin_mb[kMixIn] = int32_t(-2000 * std::log10(float(v.channels)));
++}
++
+ void SetBins(Voice& v, uint32_t mixbins) {
+     v.nbins = 0;  // none listed: front left and right
+-    if (!mixbins) return;
++    if (!mixbins) return AddMixInBin(v);
+     uint32_t n = std::min<uint32_t>(R32(mixbins), 8), pairs = R32(mixbins + 4);
+     for (uint32_t i = 0; i < n; i++) {
+         v.bin[i] = R32(pairs + i * 8) & 31;
+         v.bin_mb[v.bin[i]] = int32_t(R32(pairs + i * 8 + 4));
+     }
+     v.nbins = uint8_t(n);
++    AddMixInBin(v);
+ }
+ // volumes only, the bins stay
+ void SetBinVolumes(Voice& v, uint32_t mixbins) {
+@@ -910,6 +1019,7 @@ uint32_t NewBuffer(uint32_t desc, uint32_t out) {
+     ReadFormat(v, R32(desc + 12));
+     SetBinsArg(v, R32(desc + 16));
+     v.is3d = flags & 0x10;  // DSBCAPS_CTRL3D
++    v.mixin = flags & 0x2000;  // DSBCAPS_MIXIN
+     v.headroom = DefaultHeadroom(flags);
+     if (bytes) {
+         v.data = v.owned = mem::AllocContiguous(bytes, 0, 0xFFFFFFFF, 4);
+@@ -1228,6 +1338,9 @@ BUFFER(Release, 1) {
+     if (--v.refs > 0) return uint32_t(v.refs);
+     if (v.owned) mem::FreeContiguous(v.owned);
+     uint32_t obj = v.obj;
++    for (auto& [other, fed] : g_voices) {
++        if (v.mixin && fed.output == obj) SetOutput(fed, 0);
++    }
+     g_voices.erase(obj);
+     mem::FreeSystem(obj);
+     return 0;
+@@ -1257,11 +1370,13 @@ BUFFER(Play, 4) {
+     return 0;
+ }
+ BUFFER(Stop, 1) {
++    LogHeard(v, "stopped");
+     v.playing = false;
+     return 0;
+ }
+ // (this, time low, time high, flags): stops now, the release envelope is not reproduced
+ BUFFER(StopEx, 4) {
++    LogHeard(v, "stopped");
+     v.playing = false;
+     return 0;
+ }
+@@ -1374,7 +1489,10 @@ BUFFER(SetRolloffCurve, 4) {
+     for (uint32_t i = 0; a[1] && i < std::min<uint32_t>(a[2], 64); i++) v.curve.push_back(F32(R32(a[1] + i * 4)));
+     return 0;
+ }
+-BUFFER(SetOutputBuffer, 2) { return 0; }  // the voice keeps its own mix bins
++BUFFER(SetOutputBuffer, 2) {
++    SetOutput(v, a[1]);
++    return 0;
++}
+ BUFFER(AddRef, 1) { return uint32_t(++v.refs); }
+ BUFFER(GetVoiceProperties, 2) {
+     WriteVoiceProps(v, a[1]);
+@@ -1447,6 +1565,7 @@ HLE_STDCALL(IDirectSound_CreateSoundStream, 4) { return NewStream(a[1], a[2]); }
+ 
+ // the stream's callbacks still queued and those of its flushed packets, in order, go to the calling thread
+ static void FlushStream(Voice& v) {
++    LogHeard(v, "flushed");
+     for (auto& pk : v.packets) Complete(v, pk, kFlushed);
+     v.packets.clear();
+     v.pos = 0;
+@@ -1536,7 +1655,10 @@ STREAM(SetFrequency, 2) {
+     return 0;
+ }
+ STREAM(SetFilter, 2) { return 0; }
+-STREAM(SetOutputBuffer, 2) { return 0; }  // the voice keeps its own mix bins
++STREAM(SetOutputBuffer, 2) {
++    SetOutput(v, a[1]);
++    return 0;
++}
+ STREAM(GetVoiceProperties, 2) {
+     WriteVoiceProps(v, a[1]);
+     return 0;
+diff --git a/runtime/xdk/dsp_image.cpp b/runtime/xdk/dsp_image.cpp
+index 3530a22..a4bb124 100644
+--- a/runtime/xdk/dsp_image.cpp
++++ b/runtime/xdk/dsp_image.cpp
+@@ -9,6 +9,8 @@
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
++#include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <map>
+ #include <optional>
+@@ -431,6 +433,31 @@ const char* KindName(Kind k) {
+     return "not reproduced";
+ }
+ 
++// XBE_SOUND_LOG: each effect's buffers, a mix bin by its number, and its gains
++void LogGraph() {
++    auto name = [](uint32_t address) {
++        uint32_t from = address >= kBinRead ? kBinRead : kBinWrite;
++        uint32_t bin = (address - from) / kBinStride;
++        char text[24];
++        std::snprintf(text, sizeof text, address >= from && bin < kBins ? "bin%u" : "x%X", address >= from && bin < kBins ? bin : address);
++        return std::string(text);
++    };
++    for (size_t i = 0; i < g_effects.size(); i++) {
++        const Effect& e = g_effects[i];
++        uint32_t pointers = 8;
++        uint32_t values = 0;
++        uint32_t first = 0;
++        if (e.kind == Kind::Gain) pointers = 1 + std::min(Word(e, 14), 8u), values = pointers - 1, first = 15;
++        if (e.kind == Kind::Mixer) pointers = 3, values = 2, first = 8;
++        if (e.kind == Kind::Filter) pointers = 2, values = 5, first = 7;
++        if (e.kind == Kind::Reverb) pointers = 6;
++        std::string text = Word(e, kFlags) & kAddToOutput ? " adds" : " sets";
++        for (uint32_t k = 0; k < pointers; k++) text += " " + name(Word(e, kFirstPointer + k));
++        for (uint32_t k = 0; k < values; k++) text += (k ? " " : " by ") + std::to_string(Frac(Word(e, first + k)));
++        LOGR("sound: effect %zu %s%s", i, KindName(e.kind), text.c_str());
++    }
++}
++
+ uint32_t U32(const std::vector<uint8_t>& img, size_t at) {
+     uint32_t v = 0;
+     if (at + 4 <= img.size()) std::memcpy(&v, &img[at], 4);
+@@ -481,6 +508,11 @@ void SetListener(const float* p) {
+ }
+ 
+ void Run(float* bins, uint32_t frames) {
++    constexpr uint64_t kGraphEvery = 48000 * 20;
++    static const bool log = std::getenv("XBE_SOUND_LOG") != nullptr;
++    static uint64_t played = 0;
++    if (log && played / kGraphEvery != (played + frames) / kGraphEvery) LogGraph();
++    played += frames;
+     for (uint32_t start = 0; start < frames; start += kFrame) {
+         uint32_t n = std::min(kFrame, frames - start);
+         float* frame = bins + size_t(start) * kBins;
+diff --git a/runtime/xdk/xapi.cpp b/runtime/xdk/xapi.cpp
+index e498150..f505676 100644
+--- a/runtime/xdk/xapi.cpp
++++ b/runtime/xdk/xapi.cpp
+@@ -10,6 +10,10 @@
+ #define SYM_XInputGetCapabilities FFFFFC00
+ #define HAS_XInputGetCapabilities 0
+ #endif
++#ifndef SYM_XGetDeviceEnumerationStatus
++#define SYM_XGetDeviceEnumerationStatus FFFFFC01
++#define HAS_XGetDeviceEnumerationStatus 0
++#endif
+ 
+ using namespace kernel;
+ 
+@@ -72,6 +76,9 @@ HLE_STDCALL(XInitDevices, 2) {
+     return 0;
+ }
+ 
++// the USB enumeration the library's XInitDevices starts never runs, the ports are known at once
++HLE_STDCALL(XGetDeviceEnumerationStatus, 0) { return 0; }  // XDEVICE_ENUMERATION_IDLE
++
+ HLE_STDCALL(XInputOpen, 4) {
+     uint32_t type = a[0], port = a[1];
+     if (type != kGamepadType || port > 3) return 0;
+diff --git a/runtime/xdk/xnet.cpp b/runtime/xdk/xnet.cpp
+index 7b1c085..34d9c12 100644
+--- a/runtime/xdk/xnet.cpp
++++ b/runtime/xdk/xnet.cpp
+@@ -188,7 +188,7 @@ bool Wait(SOCKET s, bool write, int ms) {
+     FD_ZERO(&f);
+     FD_SET(s, &f);
+     timeval tv{ms / 1000, (ms % 1000) * 1000};
+-    return ::select(0, write ? nullptr : &f, write ? &f : nullptr, nullptr, &tv) > 0;
++    return ::select(int(s) + 1, write ? nullptr : &f, write ? &f : nullptr, nullptr, &tv) > 0;
+ }
+ 
+ std::vector<Span> Spans(uint32_t bufs, uint32_t count) {
+@@ -305,19 +305,25 @@ void Pump() {
+     for (;;) {
+         fd_set set;
+         FD_ZERO(&set);
++        // the count and the highest descriptor, select's first argument on BSD sockets (Winsock ignores it)
++        unsigned count = 0;
++        int top = 0;
+         {
+             std::lock_guard<std::mutex> lock(g_lock);
+             for (auto& p : g_pending) {
+                 auto it = g_sockets.find(p.sock);
+-                if (it != g_sockets.end() && set.fd_count < FD_SETSIZE) FD_SET(it->second.s, &set);
++                if (it == g_sockets.end() || count >= FD_SETSIZE) continue;
++                FD_SET(it->second.s, &set);
++                count++;
++                top = std::max(top, int(it->second.s) + 1);
+             }
+         }
+-        if (!set.fd_count) {
++        if (!count) {
+             Sleep(1);
+             continue;
+         }
+         timeval tv{0, 2000};
+-        if (::select(0, &set, nullptr, nullptr, &tv) <= 0) {
++        if (::select(top, &set, nullptr, nullptr, &tv) <= 0) {
+             Sleep(1);
+             continue;
+         }
+@@ -626,7 +632,7 @@ HLE_STDCALL(select, 5) {
+     if (!total) {
+         if (ptv) Sleep(DWORD(tv.tv_sec * 1000 + tv.tv_usec / 1000));
+     } else {
+-        r = ::select(0, guest[0] ? &host[0] : nullptr, guest[1] ? &host[1] : nullptr, guest[2] ? &host[2] : nullptr, ptv);
++        r = ::select(FD_SETSIZE, guest[0] ? &host[0] : nullptr, guest[1] ? &host[1] : nullptr, guest[2] ? &host[2] : nullptr, ptv);
+         if (r < 0) return Fail(HostError());
+     }
+     for (int i = 0; i < 3; i++) {
+diff --git a/tools/recomp/analysis.cpp b/tools/recomp/analysis.cpp
+index 55bc859..91aaac8 100644
+--- a/tools/recomp/analysis.cpp
++++ b/tools/recomp/analysis.cpp
+@@ -542,6 +542,7 @@ void Analysis::Run() {
+         }
+     }
+     EhContinuations();
++    SetjmpContinuations();
+     // every direct call from decoded code names a function
+     for (bool changed = true; changed;) {
+         changed = false;
+@@ -579,6 +580,22 @@ void Analysis::MakeFunction(uint32_t va) {
+     functions.insert(va);
+ }
+ 
++// The CRT's longjmp ends in a jump to the return address of the _setjmp3 call it goes back to ([symbols] setjmp3).
++// That address becomes a function of its own, which the calling frame resumes at as it does after a C++ catch.
++void Analysis::SetjmpContinuations() {
++    auto it = cfg.symbols.find("setjmp3");
++    if (it == cfg.symbols.end() || !it->second) return;
++    std::vector<uint32_t> returns;
++    for (auto& [va, insn] : insns_)
++        if (insn.flow == Flow::Call && insn.target == it->second) returns.push_back(va + insn.len);
++    std::sort(returns.begin(), returns.end());
++    for (uint32_t r : returns) {
++        MakeFunction(r);
++        if (functions.count(r)) continuations.insert(r);
++    }
++    std::fprintf(stderr, "setjmp: %zu calls\n", returns.size());
++}
++
+ // MSVC C++ EH: a frame's handler thunk is "mov eax, FuncInfo; jmp __CxxFrameHandler". Its catch blocks and unwind
+ // actions are called through pointers, and a catch block returns in eax where its function resumes.
+ void Analysis::EhContinuations() {
+diff --git a/tools/recomp/analysis.h b/tools/recomp/analysis.h
+index b97974e..e36e848 100644
+--- a/tools/recomp/analysis.h
++++ b/tools/recomp/analysis.h
+@@ -86,7 +86,7 @@ public:
+     std::set<uint32_t> functions;
+     std::unordered_map<uint32_t, JumpTable> jump_tables;  // keyed by jmp address
+     std::unordered_map<uint32_t, Insn> insns_;
+-    std::set<uint32_t> continuations;  // where C++ catch blocks resume, reached by the CRT's jmp eax
++    std::set<uint32_t> continuations;  // where C++ catch blocks and longjmp resume, reached by the CRT's indirect jmp
+ 
+     // body of a function: instruction addresses reachable without entering other entries
+     std::vector<uint32_t> Body(uint32_t entry) const;
+@@ -100,6 +100,7 @@ private:
+     void Adopt(const std::vector<uint32_t>& calls, bool trusted);
+     void GapFill();
+     void EhContinuations();
++    void SetjmpContinuations();
+     void MakeFunction(uint32_t va);
+     bool ReadTable(uint32_t jmp_va, const ZydisDecodedOperand& mem, JumpTable& jt);
+     bool SledTable(uint32_t jmp_va, const uint32_t* ring, int nring, JumpTable& jt);
+diff --git a/tools/recomp/codegen_emit.cpp b/tools/recomp/codegen_emit.cpp
+index 586d838..37c58bd 100644
+--- a/tools/recomp/codegen_emit.cpp
++++ b/tools/recomp/codegen_emit.cpp
+@@ -95,8 +95,14 @@ std::string CodeGen::EmitFunction(uint32_t entry) {
+     }
+     // a function that registers an SEH frame (mov fs:[0], ...) may be where a C++ catch resumes: the CRT's jump to
+     // the continuation throws X86Resume, caught by the innermost such frame whose stack holds the resume esp
++    // so may one that calls setjmp, where a longjmp resumes
+     bool seh = false;
++    auto setjmp3 = an_.cfg.symbols.find("setjmp3");
+     for (uint32_t va : body) {
++        const Insn* info = an_.InsnAt(va);
++        if (setjmp3 != an_.cfg.symbols.end() && setjmp3->second && info && info->flow == Flow::Call &&
++            info->target == setjmp3->second)
++            seh = true;
+         ZydisDecodedInstruction in;
+         ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+         if (an_.Decode(va, in, ops) && in.mnemonic == ZYDIS_MNEMONIC_MOV && ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&

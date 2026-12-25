@@ -1,0 +1,390 @@
+# Recompiler input for default.xbe (Call of Cthulhu: Dark Corners of the Earth, original Xbox)
+# Generated starting point from xbe_symbols (XDK 5849 / D3D8LTCG) and manually cleaned up.
+
+[xbe]
+path = "assets/default.xbe"
+title = 0x42530007
+entry = 0x196CAD
+xdk = 5849
+out = "generated/game"
+library = "CallOfCthulhuDCOTE.dll"  # <exe>.dll, which the executable delay loads
+partitions = 64
+code_sections = [".text", "D3DX", "DSOUND", "XMV", "WMADEC", "XACTENG", "D3D", "XGRPH", "XPP"]
+
+# extra entry points discovered manually can go here
+[functions]
+# XPP registration/descriptor table function pointers (indirect calls; missed by auto-discovery)
+0x24949C = ""
+0x24A146 = ""
+0x24F621 = ""
+0x24F7A3 = ""
+0x24B11A = ""
+0x24AAFB = ""
+0x249D97 = ""
+0x24D9AB = ""
+0x24D394 = ""
+0x24A6B5 = ""
+0x24A707 = ""
+
+# functions the host replaces or calls by name, 0 where the image has none
+[symbols]
+BinkDoFrame = 0
+BinkGetSummary = 0
+BinkNextFrame = 0
+BinkWait = 0
+CDevice_KickOff = 0x239AA0
+CDirectSoundStream_AddRef = 0x1C946E
+CDirectSoundStream_Discontinuity = 0x1C956A
+CDirectSoundStream_Flush = 0x1C95B7
+CDirectSoundStream_FlushEx = 0x1C971B
+CDirectSoundStream_GetInfo = 0x1C9503
+CDirectSoundStream_GetStatus = 0x1C9602
+CDirectSoundStream_Pause = 0x1C96CA
+CDirectSoundStream_Process = 0x1C9653
+CDirectSoundStream_Release = 0x1C94B5
+CDirectSoundStream_SetFilter = 0x1C9F34
+CDirectSoundStream_SetFormat = 0x1CB351
+CDirectSoundStream_SetFrequency = 0
+CDirectSoundStream_SetHeadroom = 0x1C9F86
+CDirectSoundStream_SetI3DL2Source = 0
+CDirectSoundStream_SetMaxDistance = 0
+CDirectSoundStream_SetMinDistance = 0
+CDirectSoundStream_SetMixBinVolumes = 0x1C9FD8
+CDirectSoundStream_SetMixBins = 0x1CACD0
+CDirectSoundStream_SetPosition = 0
+CDirectSoundStream_SetVelocity = 0
+CDirectSoundStream_SetVolume = 0x1C9E3E
+D3DDevice_Begin = 0
+D3DDevice_BeginPush = 0
+D3DDevice_BlockOnFence = 0
+D3DDevice_BlockUntilVerticalBlank = 0
+D3DDevice_Clear = 0x2355F0
+D3DDevice_CopyRects = 0x237AD0
+D3DDevice_CreatePixelShader = 0
+D3DDevice_CreateVertexShader = 0x236A10
+D3DDevice_DeletePixelShader = 0
+D3DDevice_DeleteVertexShader = 0
+D3DDevice_DrawIndexedVertices = 0x235F00
+D3DDevice_DrawVertices = 0x235E30
+D3DDevice_DrawVerticesUP = 0x235B00  # pops 16
+D3DDevice_EnableOverlay = 0x2422C0
+D3DDevice_End = 0
+D3DDevice_EndPush = 0
+D3DDevice_FlushVertexCache = 0
+D3DDevice_GetBackBuffer2 = 0x237A00  # reads the device's +0x1A14 surfaces by index, -1 the front one
+D3DDevice_GetDepthStencilSurface2 = 0
+D3DDevice_GetRenderTarget2 = 0
+D3DDevice_GetTile = 0
+D3DDevice_GetVertexShaderFunction = 0
+D3DDevice_InsertFence = 0
+D3DDevice_IsFencePending = 0x239C80  # xbe_symbols
+D3DDevice_LightEnable = 0
+D3DDevice_LoadVertexShader = 0
+D3DDevice_LoadVertexShaderProgram = 0
+D3DDevice_MakeSpace = 0x239A90  # 0x2339BE
+D3DDevice_PersistDisplay = 0
+D3DDevice_Release = 0
+D3DDevice_SelectVertexShader = 0x2365A0
+D3DDevice_SetFlickerFilter = 0
+D3DDevice_SetGammaRamp = 0x237A50
+D3DDevice_SetIndices = 0x2382F0
+D3DDevice_SetLight = 0
+D3DDevice_SetMaterial = 0
+D3DDevice_SetPalette = 0
+D3DDevice_SetPixelShader = 0x238B20
+D3DDevice_SetPixelShaderConstant = 0x238D20
+D3DDevice_SetRenderStateNotInline = 0
+D3DDevice_SetRenderState_BackFillMode = 0x2338A0  # state table 0x2422C0; the title inlines it
+D3DDevice_SetRenderState_CullMode = 0x233080
+D3DDevice_SetRenderState_DoNotCullUncompressed = 0x233640  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_Dxt1NoiseEnable = 0x233450
+D3DDevice_SetRenderState_EdgeAntiAlias = 0x232FA0  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_FillMode = 0x233850  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_FogColor = 0x233020
+D3DDevice_SetRenderState_FrontFace = 0x233100  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_LineWidth = 0x2333E0
+D3DDevice_SetRenderState_LogicOp = 0x2337F0  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_MultiSampleAntiAlias = 0x233770  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_MultiSampleMask = 0x2337B0  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_MultiSampleMode = 0x233710  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_MultiSampleRenderTargetMode = 0x233740  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_NormalizeNormals = 0x233150  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_OcclusionCullEnable = 0x233520  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_PSTextureModes = 0x233970  # state table 0x2422C0; the title inlines it
+D3DDevice_SetRenderState_RopZCmpAlwaysRead = 0x233600  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_RopZRead = 0x233620  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_SampleAlpha = 0x2337D0  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_ShadowFunc = 0x232FE0  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_Simple = 0x2339A0  # 0x167D5: method in ecx from the encode table, value in edx
+D3DDevice_SetRenderState_StencilCullEnable = 0x233590  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_StencilEnable = 0x233240
+D3DDevice_SetRenderState_StencilFail = 0x2332F0
+D3DDevice_SetRenderState_TextureFactor = 0x233370  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_TwoSidedLighting = 0x2338C0  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_VertexBlend = 0x233920  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_YuvEnable = 0x2334E0  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_ZBias = 0x233660  # the title's state switch 0x16690 calls it for this state, it stores D3D_RenderState[state]
+D3DDevice_SetRenderState_ZEnable = 0x2331A0
+D3DDevice_SetRenderTarget = 0x237730
+D3DDevice_SetRenderTargetFast = 0
+D3DDevice_SetScissors = 0x238480
+D3DDevice_SetScreenSpaceOffset = 0
+D3DDevice_SetShaderConstantMode = 0x236650
+D3DDevice_SetSoftDisplayFilter = 0
+D3DDevice_SetStreamSource = 0x236370
+D3DDevice_SetTexture = 0x238130
+D3DDevice_SetTextureStageStateNotInline = 0
+D3DDevice_SetTextureState_BorderColor = 0
+D3DDevice_SetTextureState_BumpEnv = 0x233AE0  # 0x16BAB: stage, type, value
+D3DDevice_SetTextureState_ColorKeyColor = 0x233BA0  # pushes method 0xAE0 + stage * 4
+D3DDevice_SetTextureState_TexCoordIndex = 0x2339D0
+D3DDevice_SetTile = 0
+D3DDevice_SetTransform = 0x237E00
+D3DDevice_SetVertexShader = 0x236CA0
+D3DDevice_SetVertexShaderConstant1 = 0
+D3DDevice_SetVertexShaderConstant1Fast = 0x236E10  # 0x16642: register in ecx, data in edx
+D3DDevice_SetVertexShaderConstant4 = 0
+D3DDevice_SetVertexShaderConstantNotInlineFast = 0x236E60
+D3DDevice_SetViewport = 0x237F10
+D3DDevice_Swap = 0x235450
+D3DDevice_SwitchTexture = 0
+D3DResource_BlockUntilNotBusy = 0
+D3DResource_IsBusy = 0x237390
+D3DVertexBuffer_Lock2 = 0x2392D0  # returns Data | 0x80000000 after waiting for the buffer
+D3D_BlockOnResource = 0x239BC0  # called by the locks and D3D_DestroyResource
+D3D_BlockOnTime = 0x2397E0
+D3D_DeferredTextureState = 0x243750  # 0x2437C0 is state 28 (TexCoordIndex); 0x23E190 sets COLOROP (12) at 0x243780, ALPHAOP (16) at 0x243790
+D3D_Device = 0x243960
+D3D_DirtyFlags = 0x245E10  # from SetTexture/SetStreamSource: ds:0x245E10
+D3D_IndexData               = 0x246CB8  # from SetIndices: ib->Data base
+D3D_InitDefaultState = 0x23E000  # applies the default state tables, called by the device init
+D3D_InternalAddRef = 0
+D3D_InternalRelease = 0x237220
+D3D_KickOffAndWaitForIdle = 0x238350  # BlockOnTime(device time, 2)
+D3D_MakeRequestedSpace = 0x239950
+D3D_RenderState = 0x245E18  # 0x167DA stores state * 4 + it
+D3D_SetFence = 0x2394F0
+D3D_SimpleRenderStateEncode = 0x2540C0  # the state switch 0x167CC reads methods from it
+D3D_Streams = 0x246DD8  # from SetStreamSource: [index*12 + 0x246DD8] (stride), +8 buffer
+D3D_pDevice = 0x245E08
+DSound_StreamVtable = 0x2528C8
+DSound_StreamVtable2 = 0x2528B8
+Direct3D_CreateDevice = 0x2389F0
+DirectSoundCreate = 0x1CBD1A
+DirectSoundCreateBuffer = 0
+DirectSoundCreateStream = 0x1CBD61
+DirectSoundDoWork = 0x1CA3C0
+DirectSoundUseFullHRTF = 0  # 0x1C88ED runs its own code: it fills the 3D function table 0x1E70F0 XACT's 3D pass calls
+DirectSoundUseLightHRTF = 0
+IDirectSoundBuffer_GetCurrentPosition = 0
+IDirectSoundBuffer_GetStatus = 0x1CA2DC
+IDirectSoundBuffer_Lock = 0
+IDirectSoundBuffer_Pause = 0
+IDirectSoundBuffer_Play = 0x1CA25C
+IDirectSoundBuffer_Release = 0x1C88D7
+IDirectSoundBuffer_SetAllParameters = 0
+IDirectSoundBuffer_SetBufferData = 0x1CB3BF
+IDirectSoundBuffer_SetCurrentPosition = 0x1CA2F8
+IDirectSoundBuffer_SetEG = 0x1CA1EC
+IDirectSoundBuffer_SetFilter = 0x1CA208
+IDirectSoundBuffer_SetFormat = 0x1CB3A3
+IDirectSoundBuffer_SetFrequency = 0
+IDirectSoundBuffer_SetHeadroom = 0x1CA224
+IDirectSoundBuffer_SetI3DL2Source = 0
+IDirectSoundBuffer_SetLoopRegion = 0x1CA2BC
+IDirectSoundBuffer_SetMaxDistance = 0
+IDirectSoundBuffer_SetMinDistance = 0
+IDirectSoundBuffer_SetMixBinVolumes = 0x1CA240
+IDirectSoundBuffer_SetMixBins = 0x1CAD3E
+IDirectSoundBuffer_SetOutputBuffer = 0x1CAD22
+IDirectSoundBuffer_SetPitch = 0x1CA1B4  # .XTLID 0xB0076
+IDirectSoundBuffer_SetPlayRegion = 0x1CAD5A
+IDirectSoundBuffer_SetPosition = 0
+IDirectSoundBuffer_SetRolloffCurve = 0
+IDirectSoundBuffer_SetVelocity = 0
+IDirectSoundBuffer_SetVolume = 0x1CA198
+IDirectSoundBuffer_Stop = 0x1CA280
+IDirectSoundBuffer_StopEx = 0x1CA298
+IDirectSoundBuffer_Unlock = 0
+IDirectSoundBuffer_Use3DVoiceData = 0x1CA34C  # sub 0x1C90A1 sets the voice flag
+IDirectSoundStream_SetEG = 0x1CA377
+IDirectSound_CommitDeferredSettings = 0x1CB8A4
+IDirectSound_CommitEffectData = 0x1CA148
+IDirectSound_CreateSoundBuffer = 0x1CBB0C
+IDirectSound_CreateSoundStream = 0x1CBB30  # .XTLID 0xB003B
+IDirectSound_DownloadEffectsImage = 0
+IDirectSound_EnableHeadphones = 0
+IDirectSound_GetEffectData = 0
+IDirectSound_GetOutputLevels = 0
+IDirectSound_GetSpeakerConfig = 0
+IDirectSound_Release = 0x1C88C1
+IDirectSound_SetDistanceFactor = 0
+IDirectSound_SetDopplerFactor = 0
+IDirectSound_SetEffectData = 0x1CA11E
+IDirectSound_SetI3DL2Listener = 0x1CBB54
+IDirectSound_SetMixBinHeadroom = 0x1CA160
+IDirectSound_SetOrientation = 0
+IDirectSound_SetPosition = 0
+IDirectSound_SetRolloffFactor = 0
+IDirectSound_SetVelocity = 0
+IDirectSound_SynchPlayback = 0x1CA180
+Lock2DSurface = 0
+WSACancelOverlappedIO = 0
+WSACleanup = 0
+WSACreateEvent = 0
+WSAGetLastError = 0
+WSAGetOverlappedResult = 0
+WSARecv = 0
+WSARecvFrom = 0
+WSASend = 0
+WSASendTo = 0
+WSAStartup = 0
+WSAWaitForMultipleEvents = 0
+XAudioDownloadEffectsImage = 0x1CA3E9
+XGetDeviceEnumerationStatus = 0x24BB25  # tests the USB enumeration XInitDevices starts
+XInitDevices = 0x249CA1  # xbe_symbols; 0x24DC92 jumps to it
+XInputClose = 0x24A2A8
+XInputGetState = 0x24A2B4
+XInputOpen = 0x24A252
+XInputSetState = 0x24A327
+XLaunchNewImageA = 0x19A3F0
+XMUNameFromDriveLetter = 0
+XMountMUA = 0
+XMountMURootA = 0
+XMountUtilityDrive = 0x19AFB3
+XNetCreateKey = 0
+XNetDnsLookup = 0
+XNetDnsRelease = 0
+XNetGetEthernetLinkStatus = 0
+XNetGetTitleXnAddr = 0
+XNetInAddrToXnAddr = 0
+XNetRandom = 0
+XNetRegisterKey = 0
+XNetStartup = 0
+XNetUnregisterKey = 0
+XNetXnAddrToInAddr = 0
+XOnlineCleanup = 0
+XOnlineStartup = 0
+XPP_GamepadType = 0x249330
+XPP_MemoryUnitType = 0x249400
+XapiBootToDash = 0
+_CIacos = 0x1A5504
+_CIasin = 0x1A87D8
+accept = 0
+bind = 0
+closesocket = 0
+connect = 0
+crt_acos = 0x1A5521
+crt_asin = 0x1A87F5
+crt_atan = 0
+crt_cos = 0
+crt_log = 0
+crt_log10 = 0
+crt_pow = 0x1A57BC
+crt_sin = 0
+crt_sqrt = 0
+crt_tan = 0
+entry = 0x196CAD
+gethostbyname = 0
+gethostname = 0
+getsockname = 0
+getsockopt = 0
+inet_addr = 0
+ioctlsocket = 0
+listen = 0
+recv = 0
+recvfrom = 0
+select = 0
+send = 0
+sendto = 0
+setsockopt = 0
+shutdown = 0
+socket = 0
+title = 0x42530007
+D3DDevice_DrawIndexedVerticesUP = 0x235CB0  # pops 20
+D3DDevice_SetVertexShaderInput = 0x236F40  # pushes vertex offsets 0x1720 and formats 0x1760
+D3DDevice_UpdateOverlay = 0x242150  # pops 20, stores the surface at +0x1C1C
+IDirectSoundBuffer_GetVoiceProperties = 0x1CA314  # .XTLID 0xB0055
+IDirectSoundBuffer_SetLFO = 0x1CA1D0  # .XTLID 0xB006D
+IDirectSoundBuffer_Set3DVoiceData = 0x1CA330  # sub 0x1C8F70 copies DS3DVOICEDATA
+CDirectSoundStream_GetVoiceProperties = 0x1CA3A8  # .XTLID 0xB0081
+CDirectSoundStream_SetLFO = 0x1CA372  # .XTLID 0xB0092
+CDirectSoundStream_SetPitch = 0x1CA36D  # .XTLID 0xB0099
+CDirectSoundStream_SetOutputBuffer = 0x1CAD7A  # .XTLID 0xB0098
+CDirectSoundStream_Set3DVoiceData = 0x1CA3AD  # sub 0x1C8F70 copies DS3DVOICEDATA
+CDirectSoundStream_Use3DVoiceData = 0x1CA3B2  # sub 0x1C90A1 sets the voice flag
+
+setjmp3 = 0x1A56C4  # stores the VC20 cookie at buf+0x20; longjmp 0x1A5648 jumps to [buf+0x14]
+
+[data]
+D3D_FvfShader = 0x246CC0  # 0x23E9F1 device init stores it at +0x794
+D3D_DeferredTextureState    = 0x243750  # 0x2437C0 is state 28 (TexCoordIndex); 0x23E190 sets COLOROP (12) at 0x243780, ALPHAOP (16) at 0x243790
+D3D_Device                  = 0x243960
+D3D_DirtyFlags              = 0x245E10  # from SetTexture/SetStreamSource
+D3D_IndexData               = 0x246CB8  # from SetIndices: ib->Data base
+D3D_pDevice                 = 0x245E08
+D3D_RenderState = 0x245E18  # 0x167DA stores state * 4 + it
+D3D_SimpleRenderStateEncode = 0x2540C0  # the state switch 0x167CC reads methods from it
+D3D_Streams                 = 0x246DD8  # from SetStreamSource
+DSound_StreamVtable         = 0x2528C8
+DSound_StreamVtable2        = 0x2528B8
+XPP_GamepadType             = 0x249330
+XPP_MemoryUnitType          = 0x249400
+
+# argument locations in API order for functions a link time code generated library compiled with another
+# convention (D3D8LTCG/XGRPH/DSOUND etc. in this XDK 5849 image): a register (eax ebx ecx edx esi edi ebp)
+# or "stack" for the next stack slot, which the callee pops.
+[abi]
+CDevice_KickOff = ["edx"]  # reads edx, pops 0
+D3DDevice_DrawVertices = ["stack", "ecx", "eax"]  # reads eax ecx, pops 4 (prim=stack, startVertex=ecx, vertexCount=eax)
+D3DDevice_SelectVertexShader = ["eax", "ebx"]  # reads eax ebx, pops 0
+D3DDevice_SetIndices = ["ebx", "stack"]  # reads ebx, pops 4
+D3DDevice_SetPixelShader = ["eax"]  # reads eax, pops 0
+D3DDevice_SetPixelShaderConstant = ["ecx", "stack", "eax"]  # reads eax ecx, pops 4
+D3DDevice_SetShaderConstantMode = ["eax"]  # reads eax, pops 0
+D3DDevice_SetTransform = ["eax", "edx"]  # reads eax edx, pops 0
+D3DDevice_Swap = ["eax"]  # reads eax, pops 0
+D3DResource_IsBusy = ["ecx"]  # reads ecx, pops 0
+D3D_InternalRelease = ["edi"]  # reads edi, pops 0
+D3D_MakeRequestedSpace = ["eax", "stack"]  # reads eax, pops 4 (MinimumSpace=eax, RequestedSpace=stack)
+D3D_BlockOnResource = ["eax"]  # 0x239BCB reads the resource from eax, pops 0
+D3DVertexBuffer_Lock2 = ["edi", "stack"]  # 0x239347 returns [edi+4], flags at [esp+4], pops 4
+Direct3D_CreateDevice = ["edx", "ebx", "esi", "eax", "stack", "ecx"]  # reads eax ecx, pops 4 (LTCG). a3=BehaviorFlags=eax, a4=pPresentationParameters=stack, a5=ppReturnedDeviceInterface=ecx; a0-a2 unused by HLE
+
+# XACT's engine clock reads the APU's 48 kHz sample counter itself. Without this it stays at 0, and the sounds a cue
+# starts later than its first moment, and its fades, never come.
+[[hook]]
+at = 0x231DCF
+call = "ReadSampleTime"
+on_true = 0x231DD4
+
+# the startup choice between the intro videos and the menu: Settings.xml says SkipVideos, the skip_intros option decides
+[[hook]]
+at = 0x183B0
+call = "SkipIntroVideos"
+on_true = 0x18414
+on_false = 0x183B8
+
+# XBE_SOUND_LOG: the cues the title plays, by name, and what the engine answered
+[[hook]]
+at = 0x22ABA5
+call = "CueAsked"
+
+[[hook]]
+at = 0x22ACA0
+call = "CuePlayed"
+
+# a sound name neither bank has: the title plays the silent COW! in its place
+[[hook]]
+at = 0x1200AC
+call = "CueMissingId"
+
+[[hook]]
+at = 0x1200E2
+call = "CueMissingName"
+
+# The title's periodic threads (the one that refills sound streams, the loading screen's) end at once when their event
+# is not there yet, and it is created after the thread. The console's one core never ran the thread that early.
+[[hook]]
+at = 0x3DED2
+call = "PeriodicThreadReady"
