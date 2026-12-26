@@ -22,6 +22,8 @@ option(COC_VERBOSE "the debug build's full log" OFF)
 
 # strict aliasing off as on Windows; x86's signed char kept on ARM; no odd function addresses
 add_compile_options(-fno-strict-aliasing -falign-functions=4 -fsigned-char)
+# no fused multiply-add: GCC makes them on ARM by default, the game's maths then rounds unlike the console's
+add_compile_options(-ffp-contract=off)
 
 include(FetchContent)
 foreach(dep imgui tomlplusplus glslang)

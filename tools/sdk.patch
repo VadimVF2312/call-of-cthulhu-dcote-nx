@@ -805,7 +805,7 @@ index c2f72ae..07fd3ff 100644
  }
  )";
 diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
-index d91fd4d..1426a45 100644
+index d91fd4d..be3281c 100644
 --- a/runtime/gpu/vulkan.cpp
 +++ b/runtime/gpu/vulkan.cpp
 @@ -26,6 +26,7 @@
@@ -816,15 +816,56 @@ index d91fd4d..1426a45 100644
  #include "gpu/spirv.h"
  #include "gpu/texturedumper.h"
  #include "kernel/kernel.h"
-@@ -50,6 +51,7 @@ constexpr uint32_t kQueries = 8192;  // occlusion queries in flight, several fra
+@@ -48,8 +49,19 @@ constexpr uint32_t kStages = 4;
+ constexpr uint64_t kStaleFrames = 8;  // frames a target may go unused and still be read back
+ constexpr uint32_t kQueries = 8192;  // occlusion queries in flight, several frames of counted draws
  constexpr uint32_t kNoQuery = ~0u;
++// The constants in a set of their own, as dynamic uniform buffers. NVK makes only those hardware constant buffers on
++// the Switch's Maxwell; the rest its shaders load from memory, where the helper pixels along a triangle's edges read
++// zero (Horizon leaves that switched off): texture coordinates scaled by a constant then get wild derivatives, and
++// every edge shows
++#ifdef _WIN32
++constexpr bool kConstantSet = false;
++#else
++constexpr bool kConstantSet = true;
++#endif
++constexpr uint32_t kConstantSets = 1024;  // a frame's: one for each buffer and pair of sizes its draws use
  constexpr auto kCacheIdle = std::chrono::seconds(10);  // after the last new pipeline the cache goes to disk
  constexpr VkFormat kSwapFormat = VK_FORMAT_B8G8R8A8_UNORM;
 +constexpr VkFormat kSwapFormatRgba = VK_FORMAT_R8G8B8A8_UNORM;  // where the window has no BGRA: the Switch
  constexpr VkFormat kDepthVk = VK_FORMAT_D32_SFLOAT_S8_UINT;  // kDepthFormat
  constexpr VkImageLayout kAttachment = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
  constexpr VkImageLayout kReadOnly = VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
-@@ -763,6 +765,7 @@ private:
+@@ -552,6 +564,12 @@ private:
+         uint64_t value = 0;  // the timeline value its last submit signals
+         VkSemaphore acquired = VK_NULL_HANDLE;
+         Garbage garbage;
++        VkDescriptorPool constant_pool = VK_NULL_HANDLE;
++        struct ConstantSet {
++            VkDescriptorBufferInfo cb[2];  // offsets left out, they are the draws'
++            VkDescriptorSet set;
++        };
++        std::vector<ConstantSet> constant_sets;
+     };
+ 
+     // Init, in order, each callee right after its caller
+@@ -595,6 +613,7 @@ private:
+     void SetFullViewport(uint32_t w, uint32_t h);
+     void SetBlitTarget(Image& dst);
+     void PushBindings(const Bindings& b);
++    void BindConstants(const Bindings& b);
+ 
+     // shaders and pipelines
+     ID3DBlob* Compile(const std::string& src, const char* entry, const char* profile, uint64_t& hash);
+@@ -733,6 +752,7 @@ private:
+     VkDeviceSize ubo_align_ = 256;
+ 
+     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
++    VkDescriptorSetLayout constant_layout_ = VK_NULL_HANDLE;  // kConstantSet
+     VkPipelineLayout layout_ = VK_NULL_HANDLE;
+     // the driver's compiled pipelines, kept between runs
+     VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
+@@ -763,6 +783,7 @@ private:
      Image out_[2];  // the frame and the panel, each drawn alone before they go out together
  
      VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
@@ -832,7 +873,23 @@ index d91fd4d..1426a45 100644
      std::vector<Image> swap_images_;
      std::vector<VkSemaphore> rendered_;  // per swap chain image, waited by its present
      uint32_t bb_w_ = 0;
-@@ -946,7 +949,11 @@ bool VulkanBackend::CreateInstance() {
+@@ -910,6 +931,7 @@ VulkanBackend::~VulkanBackend() {
+         for (Frame& f : frames_) {
+             DestroyGarbage(f.garbage);
+             DestroyBuffer(f.ring);
++            vkDestroyDescriptorPool(device_, f.constant_pool, nullptr);
+             vkDestroyCommandPool(device_, f.pool, nullptr);
+             vkDestroySemaphore(device_, f.acquired, nullptr);
+         }
+@@ -929,6 +951,7 @@ VulkanBackend::~VulkanBackend() {
+         vkDestroyDescriptorPool(device_, ui_pool_, nullptr);
+         vkDestroyPipelineLayout(device_, layout_, nullptr);
+         vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr);
++        vkDestroyDescriptorSetLayout(device_, constant_layout_, nullptr);
+         memory_.Release();
+     }
+     if (device_ && vkDestroyDevice) vkDestroyDevice(device_, nullptr);
+@@ -946,7 +969,11 @@ bool VulkanBackend::CreateInstance() {
      VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
      ai.pApplicationName = app::kGame.log;
      ai.apiVersion = VK_API_VERSION_1_3;
@@ -844,7 +901,7 @@ index d91fd4d..1426a45 100644
      uint32_t n = 0;
      vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
      std::vector<VkExtensionProperties> available(n);
-@@ -967,10 +974,18 @@ bool VulkanBackend::CreateInstance() {
+@@ -967,10 +994,18 @@ bool VulkanBackend::CreateInstance() {
  }
  
  bool VulkanBackend::CreateSurface(HWND hwnd) {
@@ -864,7 +921,43 @@ index d91fd4d..1426a45 100644
          surface_ = VK_NULL_HANDLE;
          LOGE("vulkan: no surface for the window");
          return false;
-@@ -1150,9 +1165,13 @@ void VulkanBackend::OpenPipelineCache() {
+@@ -1125,7 +1160,8 @@ bool VulkanBackend::CreateDevice() {
+     return true;
+ }
+ 
+-// one push descriptor set: the constants at b0 and b1, then the views and the samplers at their shifted bindings
++// one push descriptor set: the constants at b0 and b1, then the views and the samplers at their shifted bindings;
++// with kConstantSet the constants are set 1 instead
+ bool VulkanBackend::CreateLayouts() {
+     VkDescriptorSetLayoutBinding b[2 + 2 * kStages] = {};
+     constexpr VkShaderStageFlags all = VK_SHADER_STAGE_ALL_GRAPHICS;
+@@ -1136,12 +1172,21 @@ bool VulkanBackend::CreateLayouts() {
+     }
+     VkDescriptorSetLayoutCreateInfo si{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+     si.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+-    si.bindingCount = uint32_t(std::size(b));
+-    si.pBindings = b;
++    uint32_t skip = kConstantSet ? 2 : 0;
++    si.bindingCount = uint32_t(std::size(b)) - skip;
++    si.pBindings = b + skip;
+     if (vkCreateDescriptorSetLayout(device_, &si, nullptr, &set_layout_) != VK_SUCCESS) return false;
++    if (kConstantSet) {
++        for (uint32_t i = 0; i < 2; i++) b[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
++        si.flags = 0;
++        si.bindingCount = 2;
++        si.pBindings = b;
++        if (vkCreateDescriptorSetLayout(device_, &si, nullptr, &constant_layout_) != VK_SUCCESS) return false;
++    }
++    const VkDescriptorSetLayout sets[2] = {set_layout_, constant_layout_};
+     VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+-    li.setLayoutCount = 1;
+-    li.pSetLayouts = &set_layout_;
++    li.setLayoutCount = kConstantSet ? 2 : 1;
++    li.pSetLayouts = sets;
+     return vkCreatePipelineLayout(device_, &li, nullptr, &layout_) == VK_SUCCESS;
+ }
+ 
+@@ -1150,9 +1195,13 @@ void VulkanBackend::OpenPipelineCache() {
      std::error_code ec;
      std::filesystem::path dir = app::ExeDir() / "shadercache";
      std::filesystem::create_directories(dir, ec);
@@ -878,7 +971,21 @@ index d91fd4d..1426a45 100644
      std::vector<uint8_t> data;
      if (FILE* f = _wfopen(cache_file_.c_str(), L"rb")) {
          std::fseek(f, 0, SEEK_END);
-@@ -1275,7 +1294,7 @@ bool VulkanBackend::InitUi() {
+@@ -1191,6 +1240,13 @@ bool VulkanBackend::CreateFrames() {
+         if (!CreateBuffer(kUploadSize, kRingUsage, kHostWrite, f.ring)) return false;
+         VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+         if (vkCreateSemaphore(device_, &si, nullptr, &f.acquired) != VK_SUCCESS) return false;
++        if (!kConstantSet) continue;
++        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2 * kConstantSets};
++        VkDescriptorPoolCreateInfo di{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
++        di.maxSets = kConstantSets;
++        di.poolSizeCount = 1;
++        di.pPoolSizes = &ps;
++        if (vkCreateDescriptorPool(device_, &di, nullptr, &f.constant_pool) != VK_SUCCESS) return false;
+     }
+     VkSemaphoreTypeCreateInfo ti{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+     ti.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+@@ -1275,7 +1331,7 @@ bool VulkanBackend::InitUi() {
      ii.UseDynamicRendering = true;
      ii.PipelineRenderingCreateInfo = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
      ii.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
@@ -887,7 +994,76 @@ index d91fd4d..1426a45 100644
      std::lock_guard lock(app::UiLock());
      if (!ImGui_ImplVulkan_LoadFunctions(UiFunction, this) || !ImGui_ImplVulkan_Init(&ii)) {
          LOGE("vulkan: the overlay could not be set up");
-@@ -1629,6 +1648,7 @@ ID3DBlob* VulkanBackend::Compile(const std::string& src, const char* entry, cons
+@@ -1450,6 +1506,9 @@ void VulkanBackend::Submit(bool wait, const Presenting* p) {
+ void VulkanBackend::RecycleFrame(Frame& f) {
+     vkResetCommandPool(device_, f.pool, 0);
+     DestroyGarbage(f.garbage);
++    // the sets name buffers that just went with the garbage
++    if (!f.constant_sets.empty()) vkResetDescriptorPool(device_, f.constant_pool, 0);
++    f.constant_sets.clear();
+     f.used = 0;
+     Begin();
+ }
+@@ -1619,24 +1678,74 @@ void VulkanBackend::PushBindings(const Bindings& b) {
+     w[3].descriptorCount = kStages;
+     w[3].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+     w[3].pImageInfo = samplers;
+-    vkCmdPushDescriptorSetKHR(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 4, w);
++    uint32_t skip = kConstantSet ? 2 : 0;
++    vkCmdPushDescriptorSetKHR(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 4 - skip, w + skip);
++    if (kConstantSet) BindConstants(b);
++}
++
++// set 1 at the draw's offsets; its sets are made once a frame for each buffer, nearly always the frame's ring
++void VulkanBackend::BindConstants(const Bindings& b) {
++    Frame& f = CurrentFrame();
++    VkDescriptorSet set = VK_NULL_HANDLE;
++    for (const Frame::ConstantSet& c : f.constant_sets) {
++        auto same = [&](int i) { return c.cb[i].buffer == b.cb[i].buffer && c.cb[i].range == b.cb[i].range; };
++        if (same(0) && same(1)) set = c.set;
++    }
++    if (!set) {
++        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
++        ai.descriptorPool = f.constant_pool;
++        ai.descriptorSetCount = 1;
++        ai.pSetLayouts = &constant_layout_;
++        if (vkAllocateDescriptorSets(device_, &ai, &set) != VK_SUCCESS) {
++            LOGE("vulkan: no descriptor set for the constants");
++            return;
++        }
++        Frame::ConstantSet c{{b.cb[0], b.cb[1]}, set};
++        VkWriteDescriptorSet w[2] = {};
++        for (uint32_t i = 0; i < 2; i++) {
++            c.cb[i].offset = 0;
++            w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++            w[i].dstSet = set;
++            w[i].dstBinding = i;
++            w[i].descriptorCount = 1;
++            w[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
++            w[i].pBufferInfo = &c.cb[i];
++        }
++        vkUpdateDescriptorSets(device_, 2, w, 0, nullptr);
++        f.constant_sets.push_back(c);
++    }
++    const uint32_t offsets[2] = {uint32_t(b.cb[0].offset), uint32_t(b.cb[1].offset)};
++    vkCmdBindDescriptorSets(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 1, 1, &set, 2, offsets);
++}
++
++// HLSL's register space is the descriptor set
++std::string ConstantsInSet1(std::string src) {
++    for (const char* reg : {"register(b0)", "register(b1)"}) {
++        for (size_t p = 0; (p = src.find(reg, p)) != std::string::npos; p += std::strlen(reg)) {
++            src.insert(p + std::strlen(reg) - 1, ", space1");
++        }
++    }
++    return src;
+ }
+ 
+ ID3DBlob* VulkanBackend::Compile(const std::string& src, const char* entry, const char* profile, uint64_t& hash) {
+     // one source can hold several entry points
+     uint64_t profile_seed = Hash(profile, std::strlen(profile));
++    if (kConstantSet) profile_seed ^= 1;  // kept shaders from before have the constants in set 0
+     uint64_t entry_seed = Hash(entry, std::strlen(entry), profile_seed);
      hash = Hash(src.data(), src.size(), entry_seed);
      auto it = blobs_.find(hash);
      if (it != blobs_.end()) return it->second.Get();
@@ -895,7 +1071,9 @@ index d91fd4d..1426a45 100644
      PerfScope perf_compile{g_perf.compile};
      g_perf.shaders++;
      std::string errors;
-@@ -1637,6 +1657,7 @@ ID3DBlob* VulkanBackend::Compile(const std::string& src, const char* entry, cons
+-    ComPtr<ID3DBlob> code = CompileSpirv(src, entry, profile, errors);
++    ComPtr<ID3DBlob> code = CompileSpirv(kConstantSet ? ConstantsInSet1(src) : src, entry, profile, errors);
+     if (!code) {
          LOGE("vulkan: %s compile failed: %s", profile, errors.c_str());
          LOGE("%s", src.c_str());
      }
@@ -903,7 +1081,7 @@ index d91fd4d..1426a45 100644
      blobs_[hash] = code;
      return code.Get();
  }
-@@ -2759,7 +2780,7 @@ void VulkanBackend::CopyByDraw(Target& src_t, Target& dst_t, const CopyList& l)
+@@ -2759,7 +2868,7 @@ void VulkanBackend::CopyByDraw(Target& src_t, Target& dst_t, const CopyList& l)
          float w = (r.x1 - r.x0) * dst_scale;
          float h = (r.y1 - r.y0) * dst_scale;
          // a Vulkan scissor starts inside the target
@@ -912,7 +1090,7 @@ index d91fd4d..1426a45 100644
                       std::min(LONG(y + h), LONG(dst_t.h))};
          if (scissor.right <= scissor.left || scissor.bottom <= scissor.top) continue;
          SetViewport(x, y, w, h);
-@@ -2901,11 +2922,13 @@ bool VulkanBackend::CreateSwapChain(uint32_t w, uint32_t h, bool vsync, bool hdr
+@@ -2901,11 +3010,13 @@ bool VulkanBackend::CreateSwapChain(uint32_t w, uint32_t h, bool vsync, bool hdr
      };
      VkFormat hdr_format = Vk(kHdr10Format);
      bool hdr10 = hdr && colorspace_ext_ && has(hdr_format, VK_COLOR_SPACE_HDR10_ST2084_EXT);
@@ -929,7 +1107,7 @@ index d91fd4d..1426a45 100644
      // on screen, queued, drawing and recording: GPU bound, Acquire never waits for a vblank flip
      uint32_t images = std::max(caps.minImageCount + 1, 4u);
      if (caps.maxImageCount) images = std::min(images, caps.maxImageCount);
-@@ -3078,7 +3101,8 @@ void VulkanBackend::BlitFrame(Target& t) {
+@@ -3078,7 +3189,8 @@ void VulkanBackend::BlitFrame(Target& t) {
      SetViewport((w - vw) / 2, (h - vh) / 2, vw, vh);
      SetScissor({0, 0, LONG(bb_w_), LONG(bb_h_)});
      float rows[12];
@@ -960,7 +1138,7 @@ index 67dd635..3d4d775 100644
  #define VK_LOAD_GLOBAL(name) name = reinterpret_cast<PFN_##name>(vkGetInstanceProcAddr(nullptr, #name));
      VK_GLOBAL_FUNCTIONS(VK_LOAD_GLOBAL)
 diff --git a/runtime/gpu/vulkan_api.h b/runtime/gpu/vulkan_api.h
-index dffed5b..312033b 100644
+index dffed5b..be44b7f 100644
 --- a/runtime/gpu/vulkan_api.h
 +++ b/runtime/gpu/vulkan_api.h
 @@ -20,6 +20,11 @@ namespace gpu {
@@ -984,6 +1162,17 @@ index dffed5b..312033b 100644
      X(vkDestroySurfaceKHR)                         \
      X(vkGetPhysicalDeviceSurfaceSupportKHR)        \
      X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR)   \
+@@ -87,6 +92,10 @@ namespace gpu {
+     X(vkGetPipelineCacheData)        \
+     X(vkCreateDescriptorPool)        \
+     X(vkDestroyDescriptorPool)       \
++    X(vkResetDescriptorPool)         \
++    X(vkAllocateDescriptorSets)      \
++    X(vkUpdateDescriptorSets)        \
++    X(vkCmdBindDescriptorSets)       \
+     X(vkCmdPipelineBarrier2)         \
+     X(vkCmdBeginRendering)           \
+     X(vkCmdEndRendering)             \
 diff --git a/runtime/kernel/boot.cpp b/runtime/kernel/boot.cpp
 index 593c5cf..abc54f5 100644
 --- a/runtime/kernel/boot.cpp
