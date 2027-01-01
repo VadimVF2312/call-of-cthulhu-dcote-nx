@@ -12,6 +12,7 @@
 // reaches the same physical page through both.
 #include <switch.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -208,6 +209,18 @@ void ReleaseGuest() {
     }
 }
 
-void DecommitGuest(uint32_t va, uint32_t len) { std::memset(g_base + va, 0, len); }
+// Only the granules that were ever committed are mapped in the guest window. A release frees the whole reservation,
+// including pages that were never committed (or were only reserved); zeroing those would fault on the first
+// untouched 2 MB granule (a memset across the released range crashed the Switch in a memset's dc zva).
+void DecommitGuest(uint32_t va, uint32_t len) {
+    std::lock_guard lock(g_lock);
+    uint64_t end = uint64_t(va) + len;
+    for (uint64_t g = va / kGranule; g * kGranule < end; g++) {
+        if (!g_mapped[g]) continue;
+        uint64_t from = std::max<uint64_t>(va, g * kGranule);
+        uint64_t to = std::min<uint64_t>(end, (g + 1) * kGranule);
+        std::memset(g_base + from, 0, to - from);
+    }
+}
 
 }  // namespace port

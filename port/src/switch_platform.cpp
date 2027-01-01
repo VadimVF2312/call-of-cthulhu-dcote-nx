@@ -779,8 +779,21 @@ extern char __start__[];
 alignas(16) u8 __nx_exception_stack[0x8000];
 u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
 
+void __libnx_exception_handler(ThreadExceptionDump* ctx);
+
+// The NRO is a static PIE loaded at a random address; __start__ is the linker script's absolute 0, not the load
+// base. The mapping holding this handler starts at the first segment, which is the image base for addr2line.
+static uint64_t ImageBase() {
+    MemoryInfo info{};
+    u32 page = 0;
+    uint64_t here = reinterpret_cast<uint64_t>(&__libnx_exception_handler);
+    if (R_SUCCEEDED(svcQueryMemory(&info, &page, here)) && info.type != MemType_Unmapped && info.addr <= here)
+        return info.addr;
+    return reinterpret_cast<uint64_t>(__start__);
+}
+
 void __libnx_exception_handler(ThreadExceptionDump* ctx) {
-    uint64_t start = reinterpret_cast<uint64_t>(__start__), base = reinterpret_cast<uint64_t>(kernel::g_base);
+    uint64_t start = ImageBase(), base = reinterpret_cast<uint64_t>(kernel::g_base);
     uint64_t far = ctx->far.x;
     if (port::LogToStderr())
         std::fprintf(stderr, "[crash] exception %u at pc elf +%llX lr elf +%llX far %llX\n", ctx->error_desc,
