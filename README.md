@@ -61,6 +61,53 @@ export COC_NVK=/путь/к/portlibs/switch
 | `tools` | Части сборщика и `sdk.patch`, правки к SDK |
 | `sdk` | SDK, создаётся `tools/get_sdk.sh`. После правок в нём: `tools/get_sdk.sh --save` |
 
+## Релиз NRO на GitHub
+
+В репозитории есть инструмент, который упаковывает готовый NRO и публикует его в GitHub Releases.
+
+Что нужно:
+- собранный switch_sd/switch/callofcthulhu/callofcthulhu.nro (см. раздел «Сборка NRO»);
+- [GitHub CLI](https://cli.github.com/) (gh), авторизованный командой gh auth login.
+
+### Windows (PowerShell / cmd)
+
+```bat
+tools\release_nro.bat v0.1.0
+```
+
+Можно передать файл с заметками релиза:
+
+```bat
+tools\release_nro.bat v0.1.0 notes.md
+```
+
+Или вызвать PowerShell-скрипт напрямую с дополнительными параметрами:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/release_nro.ps1 -Tag v0.1.0
+powershell -ExecutionPolicy Bypass -File tools/release_nro.ps1 -Tag v0.1.0 -Draft
+powershell -ExecutionPolicy Bypass -File tools/release_nro.ps1 -Tag v0.1.0 -Prerelease -NotesFile notes.md
+powershell -ExecutionPolicy Bypass -File tools/release_nro.ps1 -Tag v0.1.0 -DryRun
+```
+
+### Linux / WSL
+
+```bash
+./tools/release_nro.sh v0.1.0
+./tools/release_nro.sh v0.1.0 --notes-file notes.md
+./tools/release_nro.sh v0.1.0 --draft
+./tools/release_nro.sh v0.1.0 --dry-run
+```
+
+### Что попадает в релиз
+
+Скрипт берёт уже собранный NRO, не пересобирает игру и не включает игровые файлы. В релиз загружаются:
+
+- CallOfCthulhu-NX-<tag>-switch.zip — готовая раскладка для SD-карты (switch/callofcthulhu/callofcthulhu.nro и пустая папка game/ для файлов игры);
+- callofcthulhu-<tag>.nro — отдельный файл NRO.
+
+Перед публикацией можно проверить результат без создания релиза флагом -DryRun (PowerShell) или --dry-run (bash). Собранные артефакты лежат в out/release/.
+
 ## Благодарности
 
 - [XboxXBERecomp](https://github.com/TGP482/XboxXBERecomp) от TGP482 (MIT, `tools/SDK_LICENSE.txt`): рекомпилятор и среда выполнения.
