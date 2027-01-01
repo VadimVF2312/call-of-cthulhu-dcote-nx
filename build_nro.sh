@@ -3,6 +3,7 @@
 #
 #   ./build_nro.sh <game>            <game>: the disc's extracted folder, or its .iso
 #   ./build_nro.sh <game> --files    also copies the extracted folder's files (3 GB) beside the NRO
+#   ./build_nro.sh <game> --release TAG   build, then create or update the GitHub release
 #   ./build_nro.sh                   again, once default.xbe is in assets/
 #
 # The result is switch_sd/switch/callofcthulhu/, to copy into /switch on the SD card.
@@ -18,13 +19,15 @@ cd "$ROOT"
 export BUILD_ROOT="${BUILD_ROOT:-$HOME/cocnx}" DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 fail() { echo "error: $*" >&2; exit 1; }
 
-GAME= FILES=0
-for a in "$@"; do
-    case "$a" in
-    --files) FILES=1 ;;
-    -h|--help) sed -n '2,17s/^# \{0,1\}//p' "$0"; exit 0 ;;
-    -*) fail "unknown option $a" ;;
-    *) [ -z "$GAME" ] || fail "one game folder or .iso, not two"; GAME="$a" ;;
+GAME= FILES=0 RELEASE=
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --files) FILES=1; shift ;;
+    --release) [ $# -ge 2 ] || fail "--release needs a tag"; RELEASE="$2"; shift 2 ;;
+    --release=*) RELEASE="${1#--release=}"; [ -n "$RELEASE" ] || fail "--release needs a tag"; shift ;;
+    -h|--help) sed -n '2,18s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -*) fail "unknown option $1" ;;
+    *) [ -z "$GAME" ] || fail "one game folder or .iso, not two"; GAME="$1"; shift ;;
     esac
 done
 [ -z "$GAME" ] || [ -e "$GAME" ] || fail "there is no $GAME"
@@ -35,6 +38,7 @@ missing=
 for t in git cmake ninja python3; do command -v "$t" >/dev/null || missing="$missing $t"; done
 [ -z "$missing" ] || fail "missing:$missing. On Debian/Ubuntu: sudo apt install git cmake ninja-build python3 g++"
 command -v c++ >/dev/null || command -v clang++ >/dev/null || fail "no C++ compiler. On Debian/Ubuntu: sudo apt install g++"
+[ -z "$RELEASE" ] || command -v gh >/dev/null || fail "--release needs gh (GitHub CLI)"
 [ -f "$DEVKITPRO/cmake/Switch.cmake" ] && [ -x "$DEVKITPRO/devkitA64/bin/aarch64-none-elf-g++" ] ||
     fail "no devkitPro for the Switch at $DEVKITPRO. See https://devkitpro.org/wiki/Getting_Started, then: sudo dkp-pacman -S switch-dev switch-sdl2 switch-libexpat switch-zlib switch-libzstd"
 for l in SDL2 expat z zstd; do
@@ -78,3 +82,8 @@ if [ "$FILES" = 1 ]; then cp -ru "$GAME/." "$SD/game/"; fi
 echo
 echo "Done: $SD/callofcthulhu.nro"
 echo "Copy switch_sd/switch to the SD card. The disc's files belong in /switch/callofcthulhu/game."
+if [ -n "$RELEASE" ]; then
+    echo
+    echo "Publishing GitHub release $RELEASE:"
+    bash "$ROOT/tools/release_nro.sh" "$RELEASE"
+fi

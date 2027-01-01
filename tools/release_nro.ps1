@@ -73,37 +73,73 @@ Write-Host "Asset:   $nroAssetPath"
 Write-Host "Tag:     $Tag"
 Write-Host "Title:   $Title"
 
-$ghArgs = @("release", "create", $Tag, $zipPath, $nroAssetPath, "--title", $Title)
-if ($Draft) { $ghArgs += "--draft" }
-if ($Prerelease) { $ghArgs += "--prerelease" }
-if (-not [string]::IsNullOrWhiteSpace($NotesFile)) {
-    $ghArgs += @("--notes-file", $NotesFile)
-} elseif (-not [string]::IsNullOrWhiteSpace($Notes)) {
-    $ghArgs += @("--notes", $Notes)
-} else {
-    $ghArgs += @("--generate-notes")
-}
-
 # Make target repo explicit (works even when gh default repo is ambiguous).
+$repoArgs = @()
 $repoUrl = (& git remote get-url origin 2>$null)
 if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($repoUrl)) {
     $repoUrl = $repoUrl.Trim()
     if ($repoUrl -match 'github\.com[:/](?<slug>[^/]+/[^/.]+?)(?:\.git)?$') {
-        $ghArgs += @("--repo", $Matches['slug'])
+        $repoArgs = @("--repo", $Matches['slug'])
     } else {
-        $ghArgs += @("--repo", $repoUrl)
+        $repoArgs = @("--repo", $repoUrl)
     }
 }
 
-if ($DryRun) {
-    Write-Host ""
-    Write-Host "Dry run. Would run:"
-    Write-Host "$gh $($ghArgs -join ' ')"
-    exit 0
+$notesArgs = @()
+if (-not [string]::IsNullOrWhiteSpace($NotesFile)) {
+    $notesArgs = @("--notes-file", $NotesFile)
+} elseif (-not [string]::IsNullOrWhiteSpace($Notes)) {
+    $notesArgs = @("--notes", $Notes)
 }
 
-Write-Host ""
-Write-Host "Creating GitHub release..."
-& $gh @ghArgs
-if ($LASTEXITCODE -ne 0) { Fail "gh release create failed with exit code $LASTEXITCODE" }
+$ErrorActionPreference = "Continue"
+$null = & $gh release view $Tag @repoArgs 2>$null
+$exists = ($LASTEXITCODE -eq 0)
+$ErrorActionPreference = "Stop"
+
+if ($exists) {
+    $uploadArgs = @("release", "upload", $Tag, $zipPath, $nroAssetPath, "--clobber") + $repoArgs
+    $editArgs = @("release", "edit", $Tag, "--title", $Title)
+    if ($Draft) { $editArgs += "--draft" }
+    if ($Prerelease) { $editArgs += "--prerelease" }
+    if ($notesArgs.Count -gt 0) { $editArgs += $notesArgs }
+    $editArgs += $repoArgs
+
+    if ($DryRun) {
+        Write-Host ""
+        Write-Host "Dry run. Release $Tag exists; would run:"
+        Write-Host "$gh $($uploadArgs -join ' ')"
+        Write-Host "$gh $($editArgs -join ' ')"
+        exit 0
+    }
+
+    Write-Host ""
+    Write-Host "Updating existing GitHub release $Tag..."
+    & $gh @uploadArgs
+    if ($LASTEXITCODE -ne 0) { Fail "gh release upload failed with exit code $LASTEXITCODE" }
+    & $gh @editArgs
+    if ($LASTEXITCODE -ne 0) { Fail "gh release edit failed with exit code $LASTEXITCODE" }
+} else {
+    $ghArgs = @("release", "create", $Tag, $zipPath, $nroAssetPath, "--title", $Title)
+    if ($Draft) { $ghArgs += "--draft" }
+    if ($Prerelease) { $ghArgs += "--prerelease" }
+    if ($notesArgs.Count -gt 0) {
+        $ghArgs += $notesArgs
+    } else {
+        $ghArgs += "--generate-notes"
+    }
+    $ghArgs += $repoArgs
+
+    if ($DryRun) {
+        Write-Host ""
+        Write-Host "Dry run. Would run:"
+        Write-Host "$gh $($ghArgs -join ' ')"
+        exit 0
+    }
+
+    Write-Host ""
+    Write-Host "Creating GitHub release..."
+    & $gh @ghArgs
+    if ($LASTEXITCODE -ne 0) { Fail "gh release create failed with exit code $LASTEXITCODE" }
+}
 Write-Host "Done."

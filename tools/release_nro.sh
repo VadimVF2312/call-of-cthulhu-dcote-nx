@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Packages the built Switch NRO and publishes a GitHub release.
+# Packages the built Switch NRO and creates or updates a GitHub release.
 #
 #   tools/release_nro.sh <tag> [--notes-file FILE] [--notes TEXT] [--title TITLE]
 #                        [--nro PATH] [--draft] [--prerelease] [--dry-run]
 #
+# If a release with the tag already exists, its assets are replaced and its
+# notes are updated only when --notes/--notes-file is given.
 # Requires: gh (GitHub CLI) authenticated, python3, and a built NRO
 # (build with ./build_nro.sh).
 set -euo pipefail
@@ -13,7 +15,7 @@ cd "$ROOT"
 
 TAG="" TITLE="" NOTES="" NOTES_FILE="" NRO="" DRAFT=0 PRERELEASE=0 DRY_RUN=0
 usage() {
-    sed -n '2,10s/^# \{0,1\}//p' "$0"
+    sed -n '2,11s/^# \{0,1\}//p' "$0"
     exit "${1:-0}"
 }
 
@@ -71,34 +73,66 @@ echo "Asset:   $NRO_ASSET_PATH"
 echo "Tag:     $TAG"
 echo "Title:   $TITLE"
 
-REPO=""
+REPO_ARGS=()
 REPO_URL="$(git remote get-url origin 2>/dev/null || true)"
 if [ -n "$REPO_URL" ]; then
-    REPO="$REPO_URL"
+    REPO_ARGS=(--repo "$REPO_URL")
 fi
 
-ARGS=(release create "$TAG" "$ZIP_PATH" "$NRO_ASSET_PATH" --title "$TITLE")
-[ "$DRAFT" = 1 ] && ARGS+=(--draft)
-[ "$PRERELEASE" = 1 ] && ARGS+=(--prerelease)
+EXISTS=0
+if gh release view "$TAG" "${REPO_ARGS[@]}" >/dev/null 2>&1; then
+    EXISTS=1
+fi
+
+NOTES_ARGS=()
 if [ -n "$NOTES_FILE" ]; then
-    ARGS+=(--notes-file "$NOTES_FILE")
+    NOTES_ARGS=(--notes-file "$NOTES_FILE")
 elif [ -n "$NOTES" ]; then
-    ARGS+=(--notes "$NOTES")
-else
-    ARGS+=(--generate-notes)
+    NOTES_ARGS=(--notes "$NOTES")
 fi
-[ -n "$REPO" ] && ARGS+=(--repo "$REPO")
 
-if [ "$DRY_RUN" = 1 ]; then
+if [ "$EXISTS" = 1 ]; then
+    UPLOAD_ARGS=(release upload "$TAG" "$ZIP_PATH" "$NRO_ASSET_PATH" --clobber "${REPO_ARGS[@]}")
+    EDIT_ARGS=(release edit "$TAG" --title "$TITLE")
+    [ ${#NOTES_ARGS[@]} -gt 0 ] && EDIT_ARGS+=("${NOTES_ARGS[@]}")
+    [ "$DRAFT" = 1 ] && EDIT_ARGS+=(--draft)
+    [ "$PRERELEASE" = 1 ] && EDIT_ARGS+=(--prerelease)
+    EDIT_ARGS+=("${REPO_ARGS[@]}")
+    if [ "$DRY_RUN" = 1 ]; then
+        echo
+        echo "Dry run. Release $TAG exists; would run:"
+        printf 'gh'
+        printf ' %q' "${UPLOAD_ARGS[@]}"
+        printf '\n'
+        printf 'gh'
+        printf ' %q' "${EDIT_ARGS[@]}"
+        printf '\n'
+        exit 0
+    fi
     echo
-    echo "Dry run. Would run:"
-    printf 'gh'
-    printf ' %q' "${ARGS[@]}"
-    printf '\n'
-    exit 0
+    echo "Updating existing GitHub release $TAG..."
+    gh "${UPLOAD_ARGS[@]}"
+    gh "${EDIT_ARGS[@]}"
+else
+    ARGS=(release create "$TAG" "$ZIP_PATH" "$NRO_ASSET_PATH" --title "$TITLE")
+    [ "$DRAFT" = 1 ] && ARGS+=(--draft)
+    [ "$PRERELEASE" = 1 ] && ARGS+=(--prerelease)
+    if [ ${#NOTES_ARGS[@]} -gt 0 ]; then
+        ARGS+=("${NOTES_ARGS[@]}")
+    else
+        ARGS+=(--generate-notes)
+    fi
+    ARGS+=("${REPO_ARGS[@]}")
+    if [ "$DRY_RUN" = 1 ]; then
+        echo
+        echo "Dry run. Would run:"
+        printf 'gh'
+        printf ' %q' "${ARGS[@]}"
+        printf '\n'
+        exit 0
+    fi
+    echo
+    echo "Creating GitHub release..."
+    gh "${ARGS[@]}"
 fi
-
-echo
-echo "Creating GitHub release..."
-gh "${ARGS[@]}"
 echo "Done."

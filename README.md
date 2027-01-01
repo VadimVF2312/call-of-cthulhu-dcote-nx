@@ -17,11 +17,12 @@
 В Linux или WSL, одной командой:
 
 ```
-./build_nro.sh "/путь/к/игре"            # папка диска или .iso
-./build_nro.sh "/путь/к/игре" --files    # и сразу скопировать файлы игры (3 ГБ)
+./build_nro.sh "/путь/к/игре"                        # папка диска или .iso
+./build_nro.sh "/путь/к/игре" --files                # и сразу скопировать файлы игры (3 ГБ)
+./build_nro.sh "/путь/к/игре" --release v0.1.0       # собрать и создать/обновить GitHub-релиз
 ```
 
-В Windows с установленной WSL можно перетащить папку игры или `.iso` на `build_nro.bat`.
+В Windows с установленной WSL можно перетащить папку игры или `.iso` на `build_nro.bat`; флаг `--release v0.1.0` работает и там (нужен `gh` на Windows).
 
 Сборщик сам проверяет `default.xbe`, скачивает SDK и библиотеки, собирает рекомпилятор, переводит код игры и собирает NRO. Первый раз это занимает от 10 минут.
 
@@ -63,7 +64,7 @@ export COC_NVK=/путь/к/portlibs/switch
 
 ## Релиз NRO на GitHub
 
-В репозитории есть инструмент, который упаковывает готовый NRO и публикует его в GitHub Releases.
+В репозитории есть инструмент, который упаковывает готовый NRO и создаёт или обновляет его GitHub-релиз. `build_nro.sh --release TAG` и `build_nro.bat ... --release TAG` вызывают его сразу после сборки.
 
 Что нужно:
 - собранный switch_sd/switch/callofcthulhu/callofcthulhu.nro (см. раздел «Сборка NRO»);
@@ -105,6 +106,8 @@ powershell -ExecutionPolicy Bypass -File tools/release_nro.ps1 -Tag v0.1.0 -DryR
 
 - CallOfCthulhu-NX-<tag>-switch.zip — готовая раскладка для SD-карты (switch/callofcthulhu/callofcthulhu.nro и пустая папка game/ для файлов игры);
 - callofcthulhu-<tag>.nro — отдельный файл NRO.
+
+Если релиз с таким тегом уже есть, его файлы заменяются (`--clobber`), а заметки обновляются, только если передан `--notes`/`--notes-file` (PowerShell: `-Notes`/`-NotesFile`).
 
 Перед публикацией можно проверить результат без создания релиза флагом -DryRun (PowerShell) или --dry-run (bash). Собранные артефакты лежат в out/release/.
 
